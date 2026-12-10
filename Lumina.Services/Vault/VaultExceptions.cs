@@ -27,3 +27,12 @@ public sealed class VaultException : Exception
     {
     }
 }
+
+/// <summary>条目字段校验失败；消息可直接展示给用户。</summary>
+public sealed class VaultValidationException : Exception
+{
+    public VaultValidationException(string message)
+        : base(message)
+    {
+    }
+}

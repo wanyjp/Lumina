@@ -157,6 +157,11 @@ public partial class App : System.Windows.Application
 
         var autoStartupService = _services.GetRequiredService<IAutoStartupService>();
         var widgetHost = _services.GetRequiredService<IWidgetHost>();
+
+        // 主题切换会改变桌面与卡片配色；静止采样可能还没到下一拍，
+        // 这里立刻重抓一帧，避免玻璃停在旧主题的背景上。
+        themeManager.Changed += (_, _) => widgetHost.RefreshGlassBackdrops();
+
         if (widgetHost is WidgetHost widgetHostEvents)
         {
             widgetHostEvents.ReturnToMainRequested += () =>

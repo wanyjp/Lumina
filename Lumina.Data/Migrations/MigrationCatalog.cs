@@ -7,7 +7,7 @@ namespace Lumina.Data.Migrations;
 public static class MigrationCatalog
 {
     public const int InitialVersion = 1;
-    public const int LatestVersion = 11;
+    public const int LatestVersion = 12;
 
     public static IReadOnlyList<Migration> All { get; } = new[]
     {
@@ -242,6 +242,14 @@ public static class MigrationCatalog
                 ALTER TABLE vault_meta ADD COLUMN recovery_blob BLOB;
                 ALTER TABLE vault_meta ADD COLUMN recovery_key_blob BLOB;
                 ALTER TABLE clipboard_item ADD COLUMN sources TEXT;
+                """,
+        },
+        new Migration
+        {
+            Version = 12,
+            Description = "保险库类别专属字段",
+            Sql = """
+                ALTER TABLE vault_entry ADD COLUMN enc_fields BLOB;
                 """,
         },
     };

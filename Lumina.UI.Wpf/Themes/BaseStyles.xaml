@@ -756,6 +756,8 @@
                         <Popup x:Name="PART_Popup"
                                IsOpen="{TemplateBinding IsDropDownOpen}"
                                Placement="Bottom"
+                               PlacementTarget="{Binding ElementName=Toggle}"
+                               StaysOpen="False"
                                AllowsTransparency="True"
                                Focusable="False"
                                PopupAnimation="Fade">

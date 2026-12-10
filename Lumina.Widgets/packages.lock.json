@@ -2,6 +2,16 @@
   "version": 2,
   "dependencies": {
     "net10.0-windows10.0.19041": {
+      "Vortice.D3DCompiler": {
+        "type": "Direct",
+        "requested": "[3.8.3, )",
+        "resolved": "3.8.3",
+        "contentHash": "OmGPMhf/xnD8/HZ0ms1x7xSFyz+6e6mveCqhu0EioMFQYKJM35/ZVLLo+FIB5KpsrlqhM/jvYHYPAxu45YONGg==",
+        "dependencies": {
+          "SharpGen.Runtime": "2.4.2-beta",
+          "Vortice.DirectX": "3.8.3"
+        }
+      },
       "Vortice.Direct3D11": {
         "type": "Direct",
         "requested": "[3.8.3, )",
@@ -82,15 +92,15 @@
       "lumina.services": {
         "type": "Project",
         "dependencies": {
-          "Lumina.Domain": "[1.0.0, )",
+          "Lumina.Domain": "[1.1.0, )",
           "Microsoft.Extensions.Logging": "[10.0.14, )"
         }
       },
       "lumina.ui.wpf": {
         "type": "Project",
         "dependencies": {
-          "Lumina.Domain": "[1.0.0, )",
-          "Lumina.Services": "[1.0.0, )"
+          "Lumina.Domain": "[1.1.0, )",
+          "Lumina.Services": "[1.1.0, )"
         }
       },
       "Microsoft.Extensions.DependencyInjection": {

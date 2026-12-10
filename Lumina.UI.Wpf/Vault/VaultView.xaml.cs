@@ -7,6 +7,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Lumina.Domain.Enums;
 using Lumina.Domain.Models;
+using Lumina.Domain.Vault;
 using Lumina.Services.Contracts;
 using Lumina.Services.Vault;
 
@@ -14,7 +15,9 @@ namespace Lumina.UI.Wpf.Vault;
 
 /// <summary>
 /// P3-08 保险库三栏界面：左分类、中列表与搜索、右详情；附密码显隐、强度条、
-/// 生成器入口、新增/编辑/删除与收藏。锁定态仍复用 P3-07 的解锁面板。
+/// 生成器入口、新增/编辑/删除与收藏。P5 起分类栏与详情字段由
+/// <see cref="VaultCategorySchema"/> 驱动，新增类别不需要改本页面。
+/// 锁定态仍复用 P3-07 的解锁面板。
 /// </summary>
 public partial class VaultView : UserControl
 {
@@ -23,13 +26,14 @@ public partial class VaultView : UserControl
     private readonly ISecureClipboard _secure;
     private readonly DispatcherTimer _searchTimer;
     private readonly DispatcherTimer _statusTimer;
+    private readonly Dictionary<VaultCategory, RadioButton> _categoryButtons = [];
+    private readonly List<Action> _resetSensitive = [];
 
     private IReadOnlyList<VaultEntry> _allEntries = [];
     private IReadOnlyList<VaultEntry> _visibleEntries = [];
     private VaultEntry? _selected;
     private VaultCategory _category = VaultCategory.All;
     private string _keyword = string.Empty;
-    private bool _passwordVisible;
     private bool _busy;
     private bool _suppressAutoLock;
     private bool _suppressClearClipboard;
@@ -61,18 +65,24 @@ public partial class VaultView : UserControl
 
         SetupQuestionBox.ItemsSource = new[]
         {
-            "我的第一只宠物叫什么？",
             "我的出生城市是？",
             "我最喜欢的一本书是？",
             "我的小学名称是？",
+            "我母亲的名字是？",
+            "我父亲的名字是？",
+            "我最喜欢的电影是？",
+            "我最好的朋友叫什么？",
+            "我的第一份工作是什么？",
+            "我最喜欢的城市是？",
+            "我的童年昵称是？",
         };
         SetupQuestionBox.SelectedIndex = 0;
+
+        BuildCategoryButtons();
 
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
-
-    private Border[] StrengthSegments => [Strength1, Strength2, Strength3, Strength4];
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
@@ -137,7 +147,6 @@ public partial class VaultView : UserControl
             _visibleEntries = [];
             _selected = null;
             EntryList.Children.Clear();
-            HidePassword();
             ClearDetail();
             ShowPanel(LockScroll);
             HeaderActions.Visibility = Visibility.Collapsed;
@@ -207,18 +216,78 @@ public partial class VaultView : UserControl
         return query.ToArray();
     }
 
-    private void UpdateCategoryCounts()
+    private void BuildCategoryButtons()
     {
-        AllCategory.Content = $"全部  {_allEntries.Count}";
-        LoginCategory.Content = $"登录  {Count(VaultCategory.Login)}";
-        BankCategory.Content = $"银行卡  {Count(VaultCategory.BankCard)}";
-        IdCategory.Content = $"证件  {Count(VaultCategory.IdDocument)}";
-        SecureNoteCategory.Content = $"安全笔记  {Count(VaultCategory.SecureNote)}";
-        FavoriteCategory.Content = $"收藏  {_allEntries.Count(entry => entry.Favorite)}";
+        _suppressCategory = true;
+        try
+        {
+            AddCategoryButton(VaultCategory.All);
+            AddCategoryButton(VaultCategory.Favorite);
+
+            foreach (var category in VaultCategorySchema.PrimaryCategories)
+            {
+                AddCategoryButton(category);
+            }
+
+            AddCategoryGroupLabel("更多类别");
+
+            foreach (var category in VaultCategorySchema.SecondaryCategories)
+            {
+                AddCategoryButton(category);
+            }
+        }
+        finally
+        {
+            _suppressCategory = false;
+        }
     }
 
-    private int Count(VaultCategory category) =>
-        _allEntries.Count(entry => entry.Category == category);
+    private void AddCategoryButton(VaultCategory category)
+    {
+        var button = new RadioButton
+        {
+            Content = VaultCategorySchema.DisplayName(category),
+            Tag = category,
+            GroupName = "VaultCategory",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0, 0, 0, 6),
+            IsChecked = category == VaultCategory.All,
+        };
+        button.SetResourceReference(FrameworkElement.StyleProperty, "Theme.ThemeChoice");
+        AutomationProperties.SetName(
+            button,
+            $"分类 {VaultCategorySchema.DisplayName(category)}");
+        button.Checked += OnCategoryChecked;
+        CategoryPanel.Children.Add(button);
+        _categoryButtons[category] = button;
+    }
+
+    private void AddCategoryGroupLabel(string text)
+    {
+        var label = new TextBlock
+        {
+            Text = text,
+            Margin = new Thickness(2, 6, 0, 6),
+        };
+        label.SetResourceReference(FrameworkElement.StyleProperty, "Theme.Text.Tertiary");
+        label.SetResourceReference(TextBlock.FontSizeProperty, "Theme.FontSize.Caption");
+        CategoryPanel.Children.Add(label);
+    }
+
+    private void UpdateCategoryCounts()
+    {
+        foreach (var (category, button) in _categoryButtons)
+        {
+            var count = category switch
+            {
+                VaultCategory.All => _allEntries.Count,
+                VaultCategory.Favorite => _allEntries.Count(entry => entry.Favorite),
+                _ => _allEntries.Count(entry => entry.Category == category),
+            };
+
+            button.Content = $"{VaultCategorySchema.DisplayName(category)}  {count}";
+        }
+    }
 
     private void RenderEntryList()
     {
@@ -329,7 +398,7 @@ public partial class VaultView : UserControl
 
         var category = new TextBlock
         {
-            Text = CategoryLabel(entry.Category),
+            Text = VaultCategorySchema.DisplayName(entry.Category),
             VerticalAlignment = VerticalAlignment.Center,
         };
         category.SetResourceReference(TextBlock.ForegroundProperty, "Theme.TextTertiaryBrush");
@@ -353,7 +422,6 @@ public partial class VaultView : UserControl
             return;
         }
 
-        HidePassword();
         _selected = entry;
         RenderEntryList();
         await RenderDetailAsync();
@@ -371,16 +439,9 @@ public partial class VaultView : UserControl
         DetailScroll.Visibility = Visibility.Visible;
 
         DetailTitle.Text = entry.Title;
-        DetailCategory.Text = CategoryLabel(entry.Category)
+        DetailCategory.Text = VaultCategorySchema.DisplayName(entry.Category)
             + (entry.Favorite ? " · 已收藏" : string.Empty);
         DetailInitial.Text = Initial(entry.Title);
-        UsernameText.Text = string.IsNullOrWhiteSpace(entry.Username) ? "—" : entry.Username;
-        CopyUsernameButton.IsEnabled = !string.IsNullOrWhiteSpace(entry.Username);
-
-        UrlBlock.Visibility = string.IsNullOrWhiteSpace(entry.Url)
-            ? Visibility.Collapsed
-            : Visibility.Visible;
-        UrlText.Text = entry.Url ?? string.Empty;
 
         CreatedText.Text = $"创建：{FormatTime(entry.CreatedAt)}";
         UpdatedText.Text = $"更新：{FormatTime(entry.UpdatedAt)}";
@@ -391,155 +452,611 @@ public partial class VaultView : UserControl
             FavoriteButton,
             entry.Favorite ? "取消收藏" : "收藏条目");
 
-        NoteBlock.Visibility = Visibility.Collapsed;
-        NoteText.Text = string.Empty;
-        HidePassword();
+        await RenderDetailFieldsAsync(entry);
+    }
 
-        if (entry.EncryptedNote is not { Length: > 0 })
-        {
-            return;
-        }
+    /// <summary>
+    /// 按类别 schema 渲染详情字段；schema 未覆盖的历史核心字段追加在末尾，
+    /// 保证升级前保存的数据仍然可见、可复制。
+    /// </summary>
+    private async Task RenderDetailFieldsAsync(VaultEntry entry)
+    {
+        DetailFields.Children.Clear();
+        _resetSensitive.Clear();
 
+        VaultFieldSnapshot snapshot;
+        string note;
         try
         {
-            var note = await _vault.RevealNoteAsync(entry.Id);
-            if (_selected?.Id == entry.Id && !string.IsNullOrWhiteSpace(note))
+            snapshot = await _vault.ReadFieldsForDisplayAsync(entry.Id);
+            if (_selected?.Id != entry.Id)
             {
-                NoteText.Text = note;
-                NoteBlock.Visibility = Visibility.Visible;
+                return;
+            }
+
+            note = entry.EncryptedNote is { Length: > 0 }
+                ? await _vault.RevealNoteAsync(entry.Id)
+                : string.Empty;
+            if (_selected?.Id != entry.Id)
+            {
+                return;
             }
         }
         catch (VaultLockedException)
         {
             // 自动锁定与详情加载竞争：下一次刷新会切回锁屏。
+            return;
         }
+        catch (Exception exception)
+        {
+            SetStatus($"读取条目字段失败：{exception.Message}");
+            return;
+        }
+
+        var fields = VaultCategorySchema.Fields(entry.Category);
+        var hasPasswordSlot = false;
+        var hasNoteSlot = false;
+
+        foreach (var field in fields)
+        {
+            switch (field.Slot)
+            {
+                case VaultFieldSlot.Username:
+                    AddValueRow(field.Label, entry.Username);
+                    break;
+                case VaultFieldSlot.Url:
+                    AddValueRow(field.Label, entry.Url);
+                    break;
+                case VaultFieldSlot.Password:
+                    hasPasswordSlot = true;
+                    AddSecretRow(
+                        field.Label,
+                        entry.Id,
+                        () => _vault.RevealPasswordAsync(entry.Id),
+                        hasValue: entry.EncryptedPassword is { Length: > 0 },
+                        showStrength: true);
+                    break;
+                case VaultFieldSlot.Note:
+                    hasNoteSlot = true;
+                    AddNoteBlock(field.Label, note);
+                    break;
+                default:
+                    if (field.IsSensitive)
+                    {
+                        if (field.Input == VaultFieldInput.SecretMultiline)
+                        {
+                            AddSecretMultilineRow(
+                                field.Label,
+                                entry.Id,
+                                () => _vault.RevealFieldAsync(entry.Id, field.Key));
+                        }
+                        else
+                        {
+                            AddSecretRow(
+                                field.Label,
+                                entry.Id,
+                                () => _vault.RevealFieldAsync(entry.Id, field.Key),
+                                hasValue: snapshot.PresentKeys.Contains(field.Key),
+                                showStrength: false);
+                        }
+                    }
+                    else
+                    {
+                        AddValueRow(
+                            field.Label,
+                            snapshot.Values.GetValueOrDefault(field.Key),
+                            field.Input);
+                    }
+
+                    break;
+            }
+        }
+
+        if (!VaultCategorySchema.UsesSlot(entry.Category, VaultFieldSlot.Username))
+        {
+            AddValueRow(VaultCategorySchema.SlotLabel(VaultFieldSlot.Username), entry.Username);
+        }
+
+        if (!VaultCategorySchema.UsesSlot(entry.Category, VaultFieldSlot.Url))
+        {
+            AddValueRow(VaultCategorySchema.SlotLabel(VaultFieldSlot.Url), entry.Url);
+        }
+
+        if (!hasPasswordSlot && entry.EncryptedPassword is { Length: > 0 })
+        {
+            AddSecretRow(
+                VaultCategorySchema.SlotLabel(VaultFieldSlot.Password),
+                entry.Id,
+                () => _vault.RevealPasswordAsync(entry.Id),
+                hasValue: true,
+                showStrength: true);
+        }
+
+        if (!hasNoteSlot)
+        {
+            AddNoteBlock(VaultCategorySchema.SlotLabel(VaultFieldSlot.Note), note);
+        }
+    }
+
+    private void AddValueRow(
+        string label,
+        string? value,
+        VaultFieldInput input = VaultFieldInput.Text)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return;
+        }
+
+        var block = new StackPanel
+        {
+            Margin = new Thickness(0, 14, 0, 0),
+        };
+        block.Children.Add(BuildValueHeader(label, value));
+
+        if (input == VaultFieldInput.Multiline)
+        {
+            var border = new Border
+            {
+                Padding = new Thickness(10),
+                Margin = new Thickness(0, 4, 0, 0),
+                CornerRadius = new CornerRadius(8),
+                MaxHeight = 160,
+            };
+            border.SetResourceReference(Border.BackgroundProperty, "Theme.FieldBrush");
+
+            var scroll = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = new TextBlock
+                {
+                    Text = value,
+                    TextWrapping = TextWrapping.Wrap,
+                    FontFamily = new FontFamily("Consolas"),
+                    FontSize = 13,
+                },
+            };
+
+            border.Child = scroll;
+            block.Children.Add(border);
+        }
+        else
+        {
+            var text = new TextBlock
+            {
+                Text = value,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 0),
+            };
+            text.SetResourceReference(TextBlock.ForegroundProperty, "Theme.TextBrush");
+            block.Children.Add(text);
+        }
+
+        DetailFields.Children.Add(block);
+    }
+
+    /// <summary>标签 + 复制按钮：长值（SSH 公钥、助记词）也能在标题行直接复制。</summary>
+    private Grid BuildValueHeader(string label, string value)
+    {
+        var header = new Grid();
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var caption = CreateCaption(label);
+        caption.VerticalAlignment = VerticalAlignment.Center;
+        header.Children.Add(caption);
+
+        var copy = new Button
+        {
+            Content = "复制",
+            Padding = new Thickness(8, 2, 8, 2),
+        };
+        copy.SetResourceReference(FrameworkElement.StyleProperty, "Theme.Button.Ghost");
+        AutomationProperties.SetName(copy, $"复制{label}");
+        copy.Click += (_, _) => SetStatus(
+            _clipboard.TryWritePlainText(value)
+                ? $"{label}已复制到剪贴板"
+                : "复制失败");
+        Grid.SetColumn(copy, 1);
+        header.Children.Add(copy);
+
+        return header;
+    }
+
+    private void AddSecretRow(
+        string label,
+        long entryId,
+        Func<Task<string>> reveal,
+        bool hasValue,
+        bool showStrength)
+    {
+        var block = new StackPanel
+        {
+            Margin = new Thickness(0, 14, 0, 0),
+        };
+        block.Children.Add(CreateCaption(label));
+
+        var grid = new Grid
+        {
+            Margin = new Thickness(0, 4, 0, 0),
+        };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var masked = hasValue ? "••••••••" : "（未设置）";
+        var text = new TextBlock
+        {
+            Text = masked,
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 15,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 0, 12, 0),
+        };
+        text.SetResourceReference(TextBlock.ForegroundProperty, "Theme.TextBrush");
+        grid.Children.Add(text);
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var eye = new Button
+        {
+            Content = "显示",
+            Padding = new Thickness(8, 3, 8, 3),
+        };
+        eye.SetResourceReference(FrameworkElement.StyleProperty, "Theme.Button.Ghost");
+        AutomationProperties.SetName(eye, $"显示{label}");
+        actions.Children.Add(eye);
+
+        var copy = new Button
+        {
+            Content = "复制",
+            Padding = new Thickness(8, 3, 8, 3),
+            Margin = new Thickness(6, 0, 0, 0),
+        };
+        copy.SetResourceReference(FrameworkElement.StyleProperty, "Theme.Button.Ghost");
+        AutomationProperties.SetName(copy, $"复制{label}");
+        actions.Children.Add(copy);
+
+        Grid.SetColumn(actions, 1);
+        grid.Children.Add(actions);
+
+        var revealed = false;
+        string? cached = null;
+        var strength = showStrength ? new StrengthBar() : null;
+        strength?.Update(null, hidden: hasValue);
+
+        async Task<string> ReadAsync()
+        {
+            cached ??= await reveal();
+            return cached;
+        }
+
+        eye.Click += async (_, _) =>
+        {
+            try
+            {
+                if (revealed)
+                {
+                    text.Text = masked;
+                    revealed = false;
+                    eye.Content = "显示";
+                    AutomationProperties.SetName(eye, $"显示{label}");
+                    strength?.Update(null, hidden: hasValue);
+                    return;
+                }
+
+                var value = await ReadAsync();
+                if (_selected?.Id != entryId)
+                {
+                    return;
+                }
+
+                text.Text = value.Length == 0 ? "（未设置）" : value;
+                revealed = true;
+                eye.Content = "隐藏";
+                AutomationProperties.SetName(eye, $"隐藏{label}");
+                strength?.Update(value);
+                MarkSelectedUsed(entryId);
+            }
+            catch (Exception exception)
+            {
+                SetStatus($"无法显示{label}：{exception.Message}");
+            }
+        };
+
+        copy.Click += async (_, _) =>
+        {
+            try
+            {
+                var value = await ReadAsync();
+                if (string.IsNullOrEmpty(value))
+                {
+                    SetStatus($"{label}未设置");
+                    return;
+                }
+
+                var result = _secure.CopySecret(value);
+                if (!result.Success)
+                {
+                    SetStatus("复制失败，请显示后手动复制");
+                    return;
+                }
+
+                SetStatus(result.AutoClear
+                    ? $"{label}已复制，{result.ClearAfterSeconds} 秒后自动清除"
+                    : $"{label}已复制到剪贴板");
+                MarkSelectedUsed(entryId);
+            }
+            catch (Exception exception)
+            {
+                SetStatus($"复制失败：{exception.Message}");
+            }
+        };
+
+        _resetSensitive.Add(() =>
+        {
+            text.Text = masked;
+            revealed = false;
+            eye.Content = "显示";
+            AutomationProperties.SetName(eye, $"显示{label}");
+            strength?.Update(null, hidden: hasValue);
+        });
+
+        block.Children.Add(grid);
+        if (strength is not null)
+        {
+            block.Children.Add(strength);
+        }
+
+        DetailFields.Children.Add(block);
+    }
+
+    /// <summary>
+    /// 多行敏感值（助记词、SSH 私钥）：默认只显示遮罩提示，
+    /// 点「显示」后才把内容放进限高滚动区，隐藏时立即从可视化树移除。
+    /// </summary>
+    private void AddSecretMultilineRow(string label, long entryId, Func<Task<string>> reveal)
+    {
+        var block = new StackPanel
+        {
+            Margin = new Thickness(0, 14, 0, 0),
+        };
+
+        var header = new Grid();
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var caption = CreateCaption(label);
+        caption.VerticalAlignment = VerticalAlignment.Center;
+        header.Children.Add(caption);
+
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+
+        var eye = new Button
+        {
+            Content = "显示",
+            Padding = new Thickness(8, 2, 8, 2),
+        };
+        eye.SetResourceReference(FrameworkElement.StyleProperty, "Theme.Button.Ghost");
+        AutomationProperties.SetName(eye, $"显示{label}");
+        actions.Children.Add(eye);
+
+        var copy = new Button
+        {
+            Content = "复制",
+            Padding = new Thickness(8, 2, 8, 2),
+            Margin = new Thickness(6, 0, 0, 0),
+        };
+        copy.SetResourceReference(FrameworkElement.StyleProperty, "Theme.Button.Ghost");
+        AutomationProperties.SetName(copy, $"复制{label}");
+        actions.Children.Add(copy);
+
+        Grid.SetColumn(actions, 1);
+        header.Children.Add(actions);
+        block.Children.Add(header);
+
+        const string maskedText = "••••••••（已加密，点显示查看）";
+        var maskedView = new TextBlock
+        {
+            Text = maskedText,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        maskedView.SetResourceReference(TextBlock.ForegroundProperty, "Theme.TextTertiaryBrush");
+
+        var border = new Border
+        {
+            Padding = new Thickness(10),
+            Margin = new Thickness(0, 4, 0, 0),
+            CornerRadius = new CornerRadius(8),
+            MaxHeight = 160,
+            Child = maskedView,
+        };
+        border.SetResourceReference(Border.BackgroundProperty, "Theme.FieldBrush");
+        block.Children.Add(border);
+
+        var revealed = false;
+        string? cached = null;
+
+        void Hide()
+        {
+            border.Child = maskedView;
+            maskedView.Text = maskedText;
+            revealed = false;
+            eye.Content = "显示";
+            AutomationProperties.SetName(eye, $"显示{label}");
+        }
+
+        async Task<string> ReadAsync()
+        {
+            cached ??= await reveal();
+            return cached;
+        }
+
+        eye.Click += async (_, _) =>
+        {
+            try
+            {
+                if (revealed)
+                {
+                    Hide();
+                    return;
+                }
+
+                var value = await ReadAsync();
+                if (_selected?.Id != entryId)
+                {
+                    return;
+                }
+
+                if (value.Length == 0)
+                {
+                    maskedView.Text = "（未设置）";
+                    return;
+                }
+
+                border.Child = new ScrollViewer
+                {
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    Content = new TextBlock
+                    {
+                        Text = value,
+                        TextWrapping = TextWrapping.Wrap,
+                        FontFamily = new FontFamily("Consolas"),
+                        FontSize = 12,
+                    },
+                };
+                revealed = true;
+                eye.Content = "隐藏";
+                AutomationProperties.SetName(eye, $"隐藏{label}");
+                MarkSelectedUsed(entryId);
+            }
+            catch (Exception exception)
+            {
+                SetStatus($"无法显示{label}：{exception.Message}");
+            }
+        };
+
+        copy.Click += async (_, _) =>
+        {
+            try
+            {
+                var value = await ReadAsync();
+                if (string.IsNullOrEmpty(value))
+                {
+                    SetStatus($"{label}未设置");
+                    return;
+                }
+
+                var result = _secure.CopySecret(value);
+                SetStatus(result.Success
+                    ? (result.AutoClear
+                        ? $"{label}已复制，{result.ClearAfterSeconds} 秒后自动清除"
+                        : $"{label}已复制到剪贴板")
+                    : "复制失败，请显示后手动复制");
+                MarkSelectedUsed(entryId);
+            }
+            catch (Exception exception)
+            {
+                SetStatus($"复制失败：{exception.Message}");
+            }
+        };
+
+        _resetSensitive.Add(Hide);
+        DetailFields.Children.Add(block);
+    }
+
+    private void AddNoteBlock(string label, string? note)
+    {
+        if (string.IsNullOrWhiteSpace(note))
+        {
+            return;
+        }
+
+        var block = new StackPanel
+        {
+            Margin = new Thickness(0, 14, 0, 0),
+        };
+        block.Children.Add(BuildValueHeader(label, note));
+
+        var border = new Border
+        {
+            Padding = new Thickness(10),
+            Margin = new Thickness(0, 4, 0, 0),
+            CornerRadius = new CornerRadius(8),
+            MaxHeight = 180,
+        };
+        border.SetResourceReference(Border.BackgroundProperty, "Theme.FieldBrush");
+        border.Child = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = new TextBlock
+            {
+                Text = note,
+                TextWrapping = TextWrapping.Wrap,
+            },
+        };
+
+        block.Children.Add(border);
+        DetailFields.Children.Add(block);
+    }
+
+    private static TextBlock CreateCaption(string label)
+    {
+        var caption = new TextBlock
+        {
+            Text = label,
+        };
+        caption.SetResourceReference(FrameworkElement.StyleProperty, "Theme.Text.Caption");
+        return caption;
+    }
+
+    private void MarkSelectedUsed(long entryId)
+    {
+        if (_selected is not { } current || current.Id != entryId)
+        {
+            return;
+        }
+
+        _selected = current with { UsedAt = DateTimeOffset.Now };
+        UpdateUsedText(_selected);
     }
 
     /// <summary>锁定或清空选择时移除详情中的明文，避免残留在可视化树与内存引用里。</summary>
     private void ClearDetail()
     {
+        foreach (var reset in _resetSensitive)
+        {
+            reset();
+        }
+
+        _resetSensitive.Clear();
+        DetailFields.Children.Clear();
+
         DetailTitle.Text = string.Empty;
         DetailCategory.Text = string.Empty;
         DetailInitial.Text = string.Empty;
-        UsernameText.Text = "—";
-        UrlText.Text = string.Empty;
-        NoteText.Text = string.Empty;
         CreatedText.Text = string.Empty;
         UpdatedText.Text = string.Empty;
         UsedText.Text = string.Empty;
-        PasswordText.Text = string.Empty;
-        UrlBlock.Visibility = Visibility.Collapsed;
-        NoteBlock.Visibility = Visibility.Collapsed;
         DetailScroll.Visibility = Visibility.Collapsed;
         DetailEmpty.Visibility = Visibility.Visible;
     }
 
     private void UpdateUsedText(VaultEntry entry) =>
         UsedText.Text = $"最近使用：{FormatTime(entry.UsedAt)}";
-
-    private void HidePassword()
-    {
-        _passwordVisible = false;
-        PasswordEyeButton.Content = "显示";
-        AutomationProperties.SetName(PasswordEyeButton, "显示密码");
-
-        var hasPassword = _selected?.EncryptedPassword is { Length: > 0 };
-        PasswordText.Text = hasPassword ? "••••••••" : "（未设置）";
-        PasswordStrengthVisuals.Apply(
-            StrengthSegments,
-            StrengthLabel,
-            password: null,
-            hidden: hasPassword);
-    }
-
-    private async void OnTogglePasswordClick(object sender, RoutedEventArgs e)
-    {
-        if (_selected is not { } entry)
-        {
-            return;
-        }
-
-        if (_passwordVisible)
-        {
-            HidePassword();
-            return;
-        }
-
-        try
-        {
-            var password = await _vault.RevealPasswordAsync(entry.Id);
-            if (_selected?.Id != entry.Id)
-            {
-                return;
-            }
-
-            PasswordText.Text = string.IsNullOrEmpty(password) ? "（未设置）" : password;
-            _passwordVisible = true;
-            PasswordEyeButton.Content = "隐藏";
-            AutomationProperties.SetName(PasswordEyeButton, "隐藏密码");
-            PasswordStrengthVisuals.Apply(StrengthSegments, StrengthLabel, password);
-
-            _selected = entry with { UsedAt = DateTimeOffset.Now };
-            UpdateUsedText(_selected);
-        }
-        catch (Exception exception)
-        {
-            SetStatus($"无法显示密码：{exception.Message}");
-        }
-    }
-
-    private async void OnCopyPasswordClick(object sender, RoutedEventArgs e)
-    {
-        if (_selected is not { } entry)
-        {
-            return;
-        }
-
-        try
-        {
-            var password = await _vault.RevealPasswordAsync(entry.Id);
-            if (string.IsNullOrEmpty(password))
-            {
-                SetStatus("该条目没有设置密码");
-                return;
-            }
-
-            var result = _secure.CopySecret(password);
-            if (!result.Success)
-            {
-                SetStatus(result.Failure == SecureCopyFailure.ClipboardUnavailable
-                    ? "复制失败，请显示密码后手动复制"
-                    : "该条目没有设置密码");
-                return;
-            }
-
-            SetStatus(result.AutoClear
-                ? $"密码已复制，{result.ClearAfterSeconds} 秒后自动清除"
-                : "密码已复制到剪贴板");
-            if (_selected?.Id == entry.Id)
-            {
-                _selected = entry with { UsedAt = DateTimeOffset.Now };
-                UpdateUsedText(_selected);
-            }
-        }
-        catch (Exception exception)
-        {
-            SetStatus($"复制失败：{exception.Message}");
-        }
-    }
-
-    private void OnCopyUsernameClick(object sender, RoutedEventArgs e)
-    {
-        if (_selected is not { } entry || string.IsNullOrWhiteSpace(entry.Username))
-        {
-            return;
-        }
-
-        SetStatus(
-            _clipboard.TryWritePlainText(entry.Username)
-                ? "用户名已复制到剪贴板"
-                : "复制失败");
-    }
 
     private async void OnFavoriteClick(object sender, RoutedEventArgs e)
     {
@@ -608,16 +1125,31 @@ public partial class VaultView : UserControl
     {
         _category = VaultCategory.All;
         _keyword = string.Empty;
-
-        _suppressCategory = true;
-        AllCategory.IsChecked = true;
-        _suppressCategory = false;
+        SelectCategoryButton(VaultCategory.All);
 
         _suppressSearch = true;
         SearchBox.Text = string.Empty;
         _suppressSearch = false;
 
         await LoadEntriesAsync(preserveSelection: false, preferId: id);
+    }
+
+    private void SelectCategoryButton(VaultCategory category)
+    {
+        if (!_categoryButtons.TryGetValue(category, out var button))
+        {
+            return;
+        }
+
+        _suppressCategory = true;
+        try
+        {
+            button.IsChecked = true;
+        }
+        finally
+        {
+            _suppressCategory = false;
+        }
     }
 
     private async void OnDeleteClick(object sender, RoutedEventArgs e)
@@ -672,20 +1204,10 @@ public partial class VaultView : UserControl
 
     private async void OnCategoryChecked(object sender, RoutedEventArgs e)
     {
-        if (!IsLoaded || _suppressCategory || sender is not RadioButton { Tag: string tag })
+        if (!IsLoaded || _suppressCategory || sender is not RadioButton { Tag: VaultCategory category })
         {
             return;
         }
-
-        var category = tag switch
-        {
-            "login" => VaultCategory.Login,
-            "bank" => VaultCategory.BankCard,
-            "id" => VaultCategory.IdDocument,
-            "note" => VaultCategory.SecureNote,
-            "favorite" => VaultCategory.Favorite,
-            _ => VaultCategory.All,
-        };
 
         if (_category == category)
         {
@@ -693,7 +1215,6 @@ public partial class VaultView : UserControl
         }
 
         _category = category;
-        HidePassword();
         await LoadEntriesAsync(preserveSelection: false);
     }
 
@@ -846,6 +1367,18 @@ public partial class VaultView : UserControl
             : $"找到 {_visibleEntries.Count} 条";
     }
 
+    /// <summary>
+    /// 下拉列表是独立的 Popup 窗口，不会跟随页面内容一起滚动；页面一动就会悬在原处、
+    /// 看起来「跟着页面漂」。滚动一开始就收起，保证问题下拉框始终贴着输入框。
+    /// </summary>
+    private void OnSetupScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (SetupQuestionBox.IsDropDownOpen)
+        {
+            SetupQuestionBox.IsDropDownOpen = false;
+        }
+    }
+
     private async void OnSetupClick(object sender, RoutedEventArgs e)
     {
         if (_busy)
@@ -977,7 +1510,7 @@ public partial class VaultView : UserControl
 
     private void OnLockClick(object sender, RoutedEventArgs e)
     {
-        HidePassword();
+        ClearDetail();
         _vault.Lock();
     }
 
@@ -1023,20 +1556,15 @@ public partial class VaultView : UserControl
         StatusText.Text = string.Empty;
     }
 
-    private static string EntrySubtitle(VaultEntry entry) =>
-        !string.IsNullOrWhiteSpace(entry.Username)
-            ? entry.Username
-            : !string.IsNullOrWhiteSpace(entry.Url)
-                ? entry.Url
-                : "未填写用户名";
-
-    private static string CategoryLabel(VaultCategory category) => category switch
+    private static string EntrySubtitle(VaultEntry entry)
     {
-        VaultCategory.BankCard => "银行卡",
-        VaultCategory.IdDocument => "证件",
-        VaultCategory.SecureNote => "安全笔记",
-        _ => "登录",
-    };
+        if (!string.IsNullOrWhiteSpace(entry.Username))
+        {
+            return entry.Username;
+        }
+
+        return !string.IsNullOrWhiteSpace(entry.Url) ? entry.Url : "未填写";
+    }
 
     private static string Initial(string title) =>
         string.IsNullOrWhiteSpace(title) ? "?" : title.Trim()[..1].ToUpperInvariant();

@@ -75,13 +75,13 @@ public static class AppInfo
 {
     public const string Name = "拾光";
     public const string EnglishName = "Lumina";
-    public const string Version = "1.0.0";
+    public const string Version = "1.1.0";
 
     /// <summary>内部阶段代号：仅用于日志与开发文档，不在正式界面展示。</summary>
-    public const string Phase = "P4-08";
+    public const string Phase = "P3-04";
 
     /// <summary>当前阶段标题，用于开发文档与日志。</summary>
-    public const string PhaseTitle = "v1.0 正式发布";
+    public const string PhaseTitle = "v1.1 玻璃材质与保险库增强";
 
     public const string Description = "Windows 桌面聚合效率工具";
 }

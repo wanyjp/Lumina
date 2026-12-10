@@ -9,13 +9,13 @@ namespace Lumina.Data.Vault;
 
 /// <summary>
 /// vault_entry / vault_meta 仓储。密文原样存取，不做任何解密；
-/// 分类以稳定字符串落库（login/bank/id/note），收藏另存布尔列。
+/// 分类以稳定字符串落库（映射见 <c>ToStorage</c>），收藏另存布尔列。
 /// </summary>
 public sealed class VaultRepository : IVaultStore
 {
     private const string EntryColumns = """
         id, category, title, username, enc_password, url, enc_note,
-        favorite, created_at, updated_at, used_at
+        favorite, created_at, updated_at, used_at, enc_fields
         """;
 
     private readonly SqliteDatabase _database;
@@ -158,10 +158,10 @@ public sealed class VaultRepository : IVaultStore
             command.CommandText = """
                 INSERT INTO vault_entry
                   (category, title, username, enc_password, url, enc_note,
-                   favorite, created_at, updated_at, used_at)
+                   favorite, created_at, updated_at, used_at, enc_fields)
                 VALUES
                   ($category, $title, $username, $encPassword, $url, $encNote,
-                   $favorite, $createdAt, $updatedAt, $usedAt);
+                   $favorite, $createdAt, $updatedAt, $usedAt, $encFields);
                 SELECT last_insert_rowid();
                 """;
 
@@ -195,7 +195,8 @@ public sealed class VaultRepository : IVaultStore
                   enc_note = $encNote,
                   favorite = $favorite,
                   updated_at = $updatedAt,
-                  used_at = $usedAt
+                  used_at = $usedAt,
+                  enc_fields = $encFields
                 WHERE id = $id;
                 """;
 
@@ -227,6 +228,7 @@ public sealed class VaultRepository : IVaultStore
                     UPDATE vault_entry SET
                       enc_password = $encPassword,
                       enc_note = $encNote,
+                      enc_fields = $encFields,
                       updated_at = $updatedAt
                     WHERE id = $id;
                     """;
@@ -237,6 +239,9 @@ public sealed class VaultRepository : IVaultStore
                 command.Parameters.AddWithValue(
                     "$encNote",
                     (object?)entry.EncryptedNote ?? DBNull.Value);
+                command.Parameters.AddWithValue(
+                    "$encFields",
+                    (object?)entry.EncryptedFields ?? DBNull.Value);
                 command.Parameters.AddWithValue("$id", entry.Id);
                 command.Parameters.AddWithValue("$updatedAt", FormatTimestamp(now));
                 command.ExecuteNonQuery();
@@ -295,6 +300,9 @@ public sealed class VaultRepository : IVaultStore
         command.Parameters.AddWithValue(
             "$encNote",
             (object?)entry.EncryptedNote ?? DBNull.Value);
+        command.Parameters.AddWithValue(
+            "$encFields",
+            (object?)entry.EncryptedFields ?? DBNull.Value);
         command.Parameters.AddWithValue("$favorite", entry.Favorite ? 1 : 0);
     }
 
@@ -311,6 +319,7 @@ public sealed class VaultRepository : IVaultStore
         CreatedAt = ParseTimestamp(reader, 8),
         UpdatedAt = ParseTimestamp(reader, 9),
         UsedAt = ParseTimestamp(reader, 10),
+        EncryptedFields = ReadBlob(reader, 11),
     };
 
     private static byte[]? ReadBlob(SqliteDataReader reader, int index) =>
@@ -334,17 +343,55 @@ public sealed class VaultRepository : IVaultStore
 
     private static string ToStorage(VaultCategory category) => category switch
     {
+        VaultCategory.Email => "email",
         VaultCategory.BankCard => "bank",
+        VaultCategory.Wifi => "wifi",
         VaultCategory.IdDocument => "id",
+        VaultCategory.ApiCredential => "api",
+        VaultCategory.Server => "server",
         VaultCategory.SecureNote => "note",
+        VaultCategory.Document => "document",
+        VaultCategory.SshKey => "ssh",
+        VaultCategory.Membership => "membership",
+        VaultCategory.CryptoWallet => "wallet",
+        VaultCategory.MedicalRecord => "medical",
+        VaultCategory.Reward => "reward",
+        VaultCategory.Password => "password",
+        VaultCategory.OutdoorLicense => "outdoor",
+        VaultCategory.Passport => "passport",
+        VaultCategory.Database => "database",
+        VaultCategory.SocialSecurity => "ssn",
+        VaultCategory.SoftwareLicense => "software",
+        VaultCategory.BankAccount => "bankaccount",
+        VaultCategory.DriverLicense => "driver",
+        VaultCategory.Identity => "identity",
         _ => "login",
     };
 
     private static VaultCategory FromStorage(string? value) => value switch
     {
+        "email" or "mail" => VaultCategory.Email,
         "bank" or "card" or "bankcard" => VaultCategory.BankCard,
-        "id" or "document" => VaultCategory.IdDocument,
+        "wifi" or "wireless" => VaultCategory.Wifi,
+        "id" => VaultCategory.IdDocument,
+        "api" or "apicredential" => VaultCategory.ApiCredential,
+        "server" => VaultCategory.Server,
         "note" or "securenote" => VaultCategory.SecureNote,
+        "document" or "doc" => VaultCategory.Document,
+        "ssh" or "sshkey" => VaultCategory.SshKey,
+        "membership" => VaultCategory.Membership,
+        "wallet" or "cryptowallet" => VaultCategory.CryptoWallet,
+        "medical" or "medicalrecord" => VaultCategory.MedicalRecord,
+        "reward" or "rewards" => VaultCategory.Reward,
+        "password" => VaultCategory.Password,
+        "outdoor" or "outdoorlicense" => VaultCategory.OutdoorLicense,
+        "passport" => VaultCategory.Passport,
+        "database" or "db" => VaultCategory.Database,
+        "ssn" or "socialsecurity" => VaultCategory.SocialSecurity,
+        "software" or "softwarelicense" => VaultCategory.SoftwareLicense,
+        "bankaccount" => VaultCategory.BankAccount,
+        "driver" or "driverlicense" => VaultCategory.DriverLicense,
+        "identity" => VaultCategory.Identity,
         _ => VaultCategory.Login,
     };
 }

@@ -62,6 +62,15 @@ public partial class SettingsCenterView : UserControl
         _subscription = null;
     }
 
+    private void OnContentScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        // 同模块抽屉：真正滚动时收起下拉，忽略点击控件时的几像素可见性微调。
+        if (Math.Abs(e.VerticalChange) >= 32 || Math.Abs(e.HorizontalChange) >= 32)
+        {
+            SettingsDropdownBehavior.CloseOpenDropdowns(ContentScroll);
+        }
+    }
+
     private void OnGroupSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (GroupList.SelectedItem is SettingsGroup group)

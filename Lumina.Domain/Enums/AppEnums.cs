@@ -87,7 +87,11 @@ public enum PeriodKind
     MonthlyArchive = 2,
 }
 
-/// <summary>保险库分类。</summary>
+/// <summary>
+/// 保险库分类。<see cref="All"/> 与 <see cref="Favorite"/> 只用于列表筛选，不落库；
+/// 其余值为条目类别，字段定义见 <c>VaultCategorySchema</c>。
+/// 新增值一律追加在末尾，避免已有数值语义漂移。
+/// </summary>
 public enum VaultCategory
 {
     All = 0,
@@ -96,6 +100,25 @@ public enum VaultCategory
     IdDocument = 3,
     SecureNote = 4,
     Favorite = 5,
+    Email = 6,
+    Wifi = 7,
+    ApiCredential = 8,
+    Server = 9,
+    Document = 10,
+    SshKey = 11,
+    Membership = 12,
+    CryptoWallet = 13,
+    MedicalRecord = 14,
+    Reward = 15,
+    Password = 16,
+    OutdoorLicense = 17,
+    Passport = 18,
+    Database = 19,
+    SocialSecurity = 20,
+    SoftwareLicense = 21,
+    BankAccount = 22,
+    DriverLicense = 23,
+    Identity = 24,
 }
 
 /// <summary>快捷键作用域：全局或模块内。</summary>

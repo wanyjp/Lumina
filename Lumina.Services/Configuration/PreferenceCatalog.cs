@@ -51,6 +51,9 @@ public static class PreferenceKeys
     /// <summary>小组件玻璃层改用 WGC 逐帧捕获（实验）。</summary>
     public const string WidgetGlassCapture = "widgetGlassCapture";
 
+    /// <summary>录屏友好档位：smart / quality / compatible，决定逐帧捕获是否启用。</summary>
+    public const string WidgetGlassRecording = "widgetGlassRecording";
+
     /// <summary>首次运行引导是否已完成（关闭引导即视为完成）。</summary>
     public const string OnboardingCompleted = "onboardingCompleted";
 
@@ -63,6 +66,7 @@ public static class PreferenceKeys
         ClipboardIgnoreRules, ClipboardBlockOneTimeCodes, ClipboardShowTags,
         ClipboardMinimizeAfterPaste, ClipboardHtmlPlainOnly, ClipboardMergeSources,
         TimerWidgetCompact, ColorHistory, ScreenshotThumbOnly, ScreenshotRetentionLimit, WidgetGlassCapture,
+        WidgetGlassRecording,
         OnboardingCompleted,
     };
 }
@@ -120,6 +124,9 @@ public static class PreferenceDefaults
     /// <summary>玻璃层默认走低开销的 GDI 采样，逐帧捕获需用户显式开启。</summary>
     public const bool WidgetGlassCapture = false;
 
+    /// <summary>默认智能档：本地桌面用逐帧捕获，远程会话自动回退到采样。</summary>
+    public const string WidgetGlassRecording = "smart";
+
     /// <summary>首次运行引导默认未完成；已有数据的旧安装由启动逻辑自动标记为已完成。</summary>
     public const bool OnboardingCompleted = false;
 
@@ -157,6 +164,7 @@ public static class PreferenceDefaults
         [PreferenceKeys.ScreenshotThumbOnly] = ScreenshotThumbOnly,
         [PreferenceKeys.ScreenshotRetentionLimit] = ScreenshotRetentionLimit,
         [PreferenceKeys.WidgetGlassCapture] = WidgetGlassCapture,
+        [PreferenceKeys.WidgetGlassRecording] = WidgetGlassRecording,
         [PreferenceKeys.OnboardingCompleted] = OnboardingCompleted,
     };
 }

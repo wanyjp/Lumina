@@ -237,78 +237,72 @@ public static class ThemeResourceBuilder
         dictionary["Theme.WidgetSkin.Transparent.BorderBrush"] = CreateBrush(WithAlpha(text, 0x30));
         dictionary["Theme.WidgetSkin.Transparent.BorderThickness"] = new Thickness(DesignTokens.StrokeHairline);
 
-        dictionary["Theme.WidgetSkin.Acrylic.SurfaceBrush"] = BuildAcrylicSurface(card);
-        dictionary["Theme.WidgetSkin.Acrylic.BorderBrush"] = CreateBrush(WithAlpha(text, 0x3D));
+        dictionary["Theme.WidgetSkin.Acrylic.SurfaceBrush"] = BuildGlassSurface(card, GlassMaterialTokens.Acrylic, sheen: false);
+        dictionary["Theme.WidgetSkin.Acrylic.BorderBrush"] = BuildGlassRim(card, GlassMaterialTokens.Acrylic);
         dictionary["Theme.WidgetSkin.Acrylic.BorderThickness"] = new Thickness(DesignTokens.StrokeHairline);
 
-        dictionary["Theme.WidgetSkin.LiquidGlass.SurfaceBrush"] = BuildLiquidGlassSurface(card);
-        dictionary["Theme.WidgetSkin.LiquidGlass.BorderBrush"] = BuildGlassRim(card);
-        dictionary["Theme.WidgetSkin.LiquidGlass.BorderThickness"] = new Thickness(DesignTokens.StrokeThin);
+        dictionary["Theme.WidgetSkin.LiquidGlass.SurfaceBrush"] = BuildGlassSurface(card, GlassMaterialTokens.LiquidGlass, sheen: true);
+        dictionary["Theme.WidgetSkin.LiquidGlass.BorderBrush"] = BuildGlassRim(card, GlassMaterialTokens.LiquidGlass, liquidGlass: true);
+        dictionary["Theme.WidgetSkin.LiquidGlass.BorderThickness"] = new Thickness(DesignTokens.StrokeHairline);
     }
 
     /// <summary>
-    /// 亚克力：中等不透明度的斜向渐变。真实模糊由抓屏层提供，
-    /// 这里只负责压住背景以保证文字可读，透明度低于纯色卡面。
+    /// 玻璃表面：低透明度染色 + 可选左上镜面高光。
+    ///
+    /// 透明度来自 <see cref="GlassMaterialTokens"/>，比旧版（亚克力 60%、液态玻璃 47%）低一档，
+    /// 这是"看得见底层内容"的关键；颜色仍取卡面色，主题切换时由动态资源自动更新。
+    /// 真实模糊由抓屏层提供，这里只负责"压住背景 + 给一点厚度"。
     /// </summary>
-    private static Brush BuildAcrylicSurface(Color card)
+    private static Brush BuildGlassSurface(Color card, GlassMaterial material, bool sheen)
     {
-        var brush = new LinearGradientBrush
+        var baseBrush = new LinearGradientBrush
         {
             StartPoint = new Point(0, 0),
             EndPoint = new Point(0.72, 1),
             GradientStops =
             {
-                new GradientStop(WithAlpha(card, 0x9A), 0),
-                new GradientStop(WithAlpha(card, 0x8E), 0.58),
-                new GradientStop(WithAlpha(card, 0x94), 1),
+                new GradientStop(WithAlpha(card, ToAlpha(material.TintOpacity)), 0),
+                // 中段略深、末端回一点：上浅下深更像一块有厚度的板，而不是均匀蒙版。
+                new GradientStop(WithAlpha(card, ToAlpha(material.TintOpacity - 0.03)), 0.58),
+                new GradientStop(WithAlpha(card, ToAlpha(material.TintOpacity - 0.01)), 1),
             },
         };
-        brush.Freeze();
-        return brush;
-    }
 
-    /// <summary>
-    /// 液态玻璃：低不透明度玻璃叠加左上角镜面高光、底部反光与冷色偏移，
-    /// 让背后的模糊画面明显透出，形成 Token Monitor 那种“有厚度的玻璃板”。
-    /// </summary>
-    private static Brush BuildLiquidGlassSurface(Color card)
-    {
-        var group = new DrawingGroup();
-
-        var baseBrush = new LinearGradientBrush
+        // 没有高光层时直接用渐变刷：DrawingBrush 每次绘制都要先渲染到中间表面再缩放，
+        // 在分层窗口的软件合成里代价明显高于普通渐变。
+        if (!sheen)
         {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(1, 1),
-            GradientStops =
-            {
-                new GradientStop(WithAlpha(card, 0x78), 0),
-                new GradientStop(WithAlpha(card, 0x80), 0.62),
-                new GradientStop(WithAlpha(card, 0x7C), 1),
-            },
-        };
+            baseBrush.Freeze();
+            return baseBrush;
+        }
+
+        var group = new DrawingGroup();
         group.Children.Add(new GeometryDrawing(
             baseBrush,
             null,
             new RectangleGeometry(new Rect(0, 0, 1, 1))));
 
-        // 左上镜面高光：范围大而淡，只让上缘比下缘亮一点，避免整块发白。
-        var sheen = new RadialGradientBrush
+        if (sheen)
         {
-            Center = new Point(0.18, -0.1),
-            GradientOrigin = new Point(0.18, -0.1),
-            RadiusX = 0.95,
-            RadiusY = 0.9,
-            GradientStops =
+            // 左上镜面高光：范围大而淡，只让上缘比下缘亮一点，避免整块发白。
+            var highlight = new RadialGradientBrush
             {
-                new GradientStop(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF), 0),
-                new GradientStop(Color.FromArgb(0x0A, 0xFF, 0xFF, 0xFF), 0.55),
-                new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 1),
-            },
-        };
-        group.Children.Add(new GeometryDrawing(
-            sheen,
-            null,
-            new RectangleGeometry(new Rect(0, 0, 1, 1))));
+                Center = new Point(0.18, -0.1),
+                GradientOrigin = new Point(0.18, -0.1),
+                RadiusX = 0.95,
+                RadiusY = 0.9,
+                GradientStops =
+                {
+                    new GradientStop(Color.FromArgb(ToAlpha(material.SheenOpacity), 0xFF, 0xFF, 0xFF), 0),
+                    new GradientStop(Color.FromArgb(ToAlpha(material.SheenOpacity * 0.35), 0xFF, 0xFF, 0xFF), 0.55),
+                    new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 1),
+                },
+            };
+            group.Children.Add(new GeometryDrawing(
+                highlight,
+                null,
+                new RectangleGeometry(new Rect(0, 0, 1, 1))));
+        }
 
         var brush = new DrawingBrush(group)
         {
@@ -321,16 +315,17 @@ public static class ThemeResourceBuilder
     }
 
     /// <summary>
-    /// 玻璃边缘：上缘一道亮线、下缘一道极淡反光，模拟玻璃板的折射边。
-    /// 深色主题用白光，浅色主题用暗线，避免白边在白底上消失。
+    /// 玻璃边缘：上缘一道亮线、下缘一道更淡的反光，模拟玻璃板的折射边。
+    /// 亚克力在浅色主题下用暗线保证可见；液态玻璃一律用柔和的冷白高光，
+    /// 不再在浅色主题下画近黑描边——那会让卡片像带黑框的磨砂板而不是液体玻璃。
+    /// 三段透明度取自材质令牌，保证"光从一侧来"的方向感在各皮肤间一致。
     /// </summary>
-    private static Brush BuildGlassRim(Color card)
+    private static Brush BuildGlassRim(Color card, GlassMaterial material, bool liquidGlass = false)
     {
         var dark = ((0.299 * card.R) + (0.587 * card.G) + (0.114 * card.B)) < 110;
-        var rim = dark ? Color.FromRgb(0xFF, 0xFF, 0xFF) : Color.FromRgb(0x10, 0x14, 0x1A);
-        var strong = dark ? (byte)0x3A : (byte)0x20;
-        var weak = dark ? (byte)0x08 : (byte)0x04;
-        var medium = dark ? (byte)0x1E : (byte)0x0E;
+        var rim = liquidGlass
+            ? dark ? Color.FromRgb(0xFF, 0xFF, 0xFF) : Color.FromRgb(0xC6, 0xD6, 0xE4)
+            : dark ? Color.FromRgb(0xFF, 0xFF, 0xFF) : Color.FromRgb(0x10, 0x14, 0x1A);
 
         var brush = new LinearGradientBrush
         {
@@ -338,14 +333,18 @@ public static class ThemeResourceBuilder
             EndPoint = new Point(0.85, 1),
             GradientStops =
             {
-                new GradientStop(Color.FromArgb(strong, rim.R, rim.G, rim.B), 0),
-                new GradientStop(Color.FromArgb(weak, rim.R, rim.G, rim.B), 0.55),
-                new GradientStop(Color.FromArgb(medium, rim.R, rim.G, rim.B), 1),
+                new GradientStop(Color.FromArgb(ToAlpha(material.RimTopAlpha), rim.R, rim.G, rim.B), 0),
+                new GradientStop(Color.FromArgb(ToAlpha(material.RimMidAlpha), rim.R, rim.G, rim.B), 0.55),
+                new GradientStop(Color.FromArgb(ToAlpha(material.RimBottomAlpha), rim.R, rim.G, rim.B), 1),
             },
         };
         brush.Freeze();
         return brush;
     }
+
+    /// <summary>0–1 的透明度换算为 8 位 Alpha，统一取整避免各调用点四舍五入不一致。</summary>
+    private static byte ToAlpha(double opacity) =>
+        (byte)Math.Round(Math.Clamp(opacity, 0, 1) * 255);
 
     private static Brush BuildWallBrush(ThemePalette palette)
     {

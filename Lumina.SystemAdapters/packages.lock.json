@@ -109,7 +109,7 @@
       "lumina.services": {
         "type": "Project",
         "dependencies": {
-          "Lumina.Domain": "[1.0.0, )",
+          "Lumina.Domain": "[1.1.0, )",
           "Microsoft.Extensions.Logging": "[10.0.14, )"
         }
       },

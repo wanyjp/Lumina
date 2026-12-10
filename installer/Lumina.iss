@@ -5,11 +5,11 @@
 ; 用户数据始终位于 %APPDATA%\Lumina，安装器不写入、升级不覆盖、卸载不删除。
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 
 #ifndef AppFileVersion
-  #define AppFileVersion "1.0.0.0"
+  #define AppFileVersion "1.1.0.0"
 #endif
 
 #ifndef PublishDir

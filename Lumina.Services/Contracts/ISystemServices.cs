@@ -55,6 +55,11 @@ public interface IWidgetHost
 
     void PersistLayout();
 
+    /// <summary>
+    /// 主题/系统外观变化后立即重抓玻璃背景，消除静止采样下的旧画面残留。
+    /// </summary>
+    void RefreshGlassBackdrops();
+
     WidgetState GetState(WidgetKind kind);
 
     bool IsVisible(WidgetKind kind);

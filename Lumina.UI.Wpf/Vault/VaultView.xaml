@@ -67,6 +67,7 @@
             <ScrollViewer x:Name="SetupScroll"
                           VerticalScrollBarVisibility="Auto"
                           HorizontalScrollBarVisibility="Disabled"
+                          ScrollChanged="OnSetupScrollChanged"
                           Visibility="Collapsed">
             <Border x:Name="SetupCard"
                     Style="{StaticResource Theme.Card}"
@@ -253,62 +254,13 @@
                         <TextBlock Text="分类"
                                    Style="{StaticResource Theme.Text.Caption}" />
 
-                        <StackPanel x:Name="CategoryPanel" Grid.Row="1" Margin="0,8,0,0">
-                            <RadioButton x:Name="AllCategory"
-                                         Content="全部"
-                                         Tag="all"
-                                         GroupName="VaultCategory"
-                                         AutomationProperties.Name="分类 全部"
-                                         Style="{StaticResource Theme.ThemeChoice}"
-                                         HorizontalAlignment="Stretch"
-                                         Margin="0,0,0,6"
-                                         IsChecked="True"
-                                         Checked="OnCategoryChecked" />
-                            <RadioButton x:Name="LoginCategory"
-                                         Content="登录"
-                                         Tag="login"
-                                         GroupName="VaultCategory"
-                                         AutomationProperties.Name="分类 登录"
-                                         Style="{StaticResource Theme.ThemeChoice}"
-                                         HorizontalAlignment="Stretch"
-                                         Margin="0,0,0,6"
-                                         Checked="OnCategoryChecked" />
-                            <RadioButton x:Name="BankCategory"
-                                         Content="银行卡"
-                                         Tag="bank"
-                                         GroupName="VaultCategory"
-                                         AutomationProperties.Name="分类 银行卡"
-                                         Style="{StaticResource Theme.ThemeChoice}"
-                                         HorizontalAlignment="Stretch"
-                                         Margin="0,0,0,6"
-                                         Checked="OnCategoryChecked" />
-                            <RadioButton x:Name="IdCategory"
-                                         Content="证件"
-                                         Tag="id"
-                                         GroupName="VaultCategory"
-                                         AutomationProperties.Name="分类 证件"
-                                         Style="{StaticResource Theme.ThemeChoice}"
-                                         HorizontalAlignment="Stretch"
-                                         Margin="0,0,0,6"
-                                         Checked="OnCategoryChecked" />
-                            <RadioButton x:Name="SecureNoteCategory"
-                                         Content="安全笔记"
-                                         Tag="note"
-                                         GroupName="VaultCategory"
-                                         AutomationProperties.Name="分类 安全笔记"
-                                         Style="{StaticResource Theme.ThemeChoice}"
-                                         HorizontalAlignment="Stretch"
-                                         Margin="0,0,0,6"
-                                         Checked="OnCategoryChecked" />
-                            <RadioButton x:Name="FavoriteCategory"
-                                         Content="收藏"
-                                         Tag="favorite"
-                                         GroupName="VaultCategory"
-                                         AutomationProperties.Name="分类 收藏"
-                                         Style="{StaticResource Theme.ThemeChoice}"
-                                         HorizontalAlignment="Stretch"
-                                         Checked="OnCategoryChecked" />
-                        </StackPanel>
+                        <!-- 类别数量随 schema 增长，窄窗口下允许滚动，避免锁定策略被挤出可视区 -->
+                        <ScrollViewer Grid.Row="1"
+                                      Margin="0,8,0,0"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="CategoryPanel" />
+                        </ScrollViewer>
 
                         <StackPanel Grid.Row="2" Margin="0,12,0,0">
                             <TextBlock Text="闲置锁定"
@@ -464,106 +416,8 @@
                                         Background="{DynamicResource Theme.LineBrush}"
                                         Margin="0,14,0,0" />
 
-                                <TextBlock Text="用户名"
-                                           Style="{StaticResource Theme.Text.Caption}"
-                                           Margin="0,12,0,0" />
-                                <Grid Margin="0,4,0,0">
-                                    <TextBlock x:Name="UsernameText"
-                                               Text="—"
-                                               TextWrapping="Wrap"
-                                               VerticalAlignment="Center"
-                                               Margin="0,0,60,0" />
-                                    <Button x:Name="CopyUsernameButton"
-                                            Content="复制"
-                                            AutomationProperties.Name="复制用户名"
-                                            Style="{StaticResource Theme.Button.Ghost}"
-                                            Padding="8,3"
-                                            HorizontalAlignment="Right"
-                                            Click="OnCopyUsernameClick" />
-                                </Grid>
-
-                                <TextBlock Text="密码"
-                                           Style="{StaticResource Theme.Text.Caption}"
-                                           Margin="0,14,0,0" />
-                                <Grid Margin="0,4,0,0">
-                                    <TextBlock x:Name="PasswordText"
-                                               Text="••••••••"
-                                               FontFamily="Consolas"
-                                               FontSize="15"
-                                               VerticalAlignment="Center"
-                                               TextTrimming="CharacterEllipsis"
-                                               Margin="0,0,130,0" />
-                                    <StackPanel Orientation="Horizontal"
-                                                HorizontalAlignment="Right">
-                                        <Button x:Name="PasswordEyeButton"
-                                                Content="显示"
-                                                AutomationProperties.Name="显示密码"
-                                                Style="{StaticResource Theme.Button.Ghost}"
-                                                Padding="8,3"
-                                                Click="OnTogglePasswordClick" />
-                                        <Button x:Name="CopyPasswordButton"
-                                                Content="复制"
-                                                AutomationProperties.Name="复制密码"
-                                                Style="{StaticResource Theme.Button.Ghost}"
-                                                Padding="8,3"
-                                                Margin="6,0,0,0"
-                                                Click="OnCopyPasswordClick" />
-                                    </StackPanel>
-                                </Grid>
-
-                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-                                    <Border x:Name="Strength1"
-                                            Width="34"
-                                            Height="4"
-                                            CornerRadius="2"
-                                            Margin="0,0,4,0"
-                                            Background="{DynamicResource Theme.LineBrush}"
-                                            VerticalAlignment="Center" />
-                                    <Border x:Name="Strength2"
-                                            Width="34"
-                                            Height="4"
-                                            CornerRadius="2"
-                                            Margin="0,0,4,0"
-                                            Background="{DynamicResource Theme.LineBrush}"
-                                            VerticalAlignment="Center" />
-                                    <Border x:Name="Strength3"
-                                            Width="34"
-                                            Height="4"
-                                            CornerRadius="2"
-                                            Margin="0,0,4,0"
-                                            Background="{DynamicResource Theme.LineBrush}"
-                                            VerticalAlignment="Center" />
-                                    <Border x:Name="Strength4"
-                                            Width="34"
-                                            Height="4"
-                                            CornerRadius="2"
-                                            Background="{DynamicResource Theme.LineBrush}"
-                                            VerticalAlignment="Center" />
-                                    <TextBlock x:Name="StrengthLabel"
-                                               Text="已隐藏"
-                                               Style="{StaticResource Theme.Text.Caption}"
-                                               VerticalAlignment="Center"
-                                               Margin="8,0,0,0" />
-                                </StackPanel>
-
-                                <StackPanel x:Name="UrlBlock" Margin="0,14,0,0">
-                                    <TextBlock Text="网址"
-                                               Style="{StaticResource Theme.Text.Caption}" />
-                                    <TextBlock x:Name="UrlText"
-                                               TextWrapping="Wrap"
-                                               Margin="0,4,0,0" />
-                                </StackPanel>
-
-                                <StackPanel x:Name="NoteBlock" Margin="0,14,0,0">
-                                    <TextBlock Text="备注"
-                                               Style="{StaticResource Theme.Text.Caption}" />
-                                    <Border Background="{DynamicResource Theme.FieldBrush}"
-                                            CornerRadius="8"
-                                            Padding="10"
-                                            Margin="0,4,0,0">
-                                        <TextBlock x:Name="NoteText" TextWrapping="Wrap" />
-                                    </Border>
-                                </StackPanel>
+                                <!-- 类别字段：按 VaultCategorySchema 动态生成 -->
+                                <StackPanel x:Name="DetailFields" />
 
                                 <Border Height="1"
                                         Background="{DynamicResource Theme.LineBrush}"

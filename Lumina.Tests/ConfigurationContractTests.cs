@@ -7,9 +7,9 @@ namespace Lumina.Tests;
 public class ConfigurationContractTests
 {
     [Fact]
-    public void Preference_catalog_has_33_keys_and_matching_defaults()
+    public void Preference_catalog_has_34_keys_and_matching_defaults()
     {
-        Assert.Equal(33, PreferenceKeys.All.Count);
+        Assert.Equal(34, PreferenceKeys.All.Count);
         Assert.Equal(PreferenceKeys.All.Count, PreferenceDefaults.Values.Count);
 
         foreach (var key in PreferenceKeys.All)

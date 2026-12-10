@@ -12,6 +12,7 @@
 | Microsoft.Testing.Platform | 2.5.2 | MIT | 测试运行平台 |
 | NAudio | 2.2.1 | MIT | 音频播放与设备管理 |
 | NAudio.Vorbis | 1.5.0 | MIT | OGG Vorbis 解码 |
+| Vortice.D3DCompiler | 3.8.3 | MIT | HLSL 着色器编译 |
 | Vortice.Direct3D11 | 3.8.3 | MIT | Direct3D 11 互操作 |
 | xunit.v3 | 4.0.2 | Apache-2.0 | 自动化测试框架 |
 

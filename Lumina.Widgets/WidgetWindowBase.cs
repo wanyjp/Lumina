@@ -1,14 +1,18 @@
 using System.Buffers;
 using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Lumina.Domain.Enums;
 using Lumina.Services.Contracts;
+using Lumina.Services.Theming;
 using Lumina.Services.Widgets;
 using Lumina.Widgets.Glass;
 using Microsoft.Win32;
@@ -25,8 +29,18 @@ public abstract class WidgetWindowBase : Window
     private const int HtTransparent = -1;
     private const double SnapThreshold = 18;
 
-    /// <summary>逐帧捕获时的小图宽度，与 WGC 帧源保持一致，避免两条路径交替写不同尺寸的纹理。</summary>
-    private const int FrameBackdropWidth = 140;
+    /// <summary>
+    /// 逐帧捕获的输出宽度区间。这里取**原生分辨率**（抓取区宽度 1:1）：
+    /// 只要放大比例不是 1，WPF 显示时就要重采样一次，低分辨率放大正是"像素网格/颗粒"的来源。
+    /// 参考实现（WindowsLiquidGlass / liquid-glass）也都是在原生分辨率上做高斯。
+    /// 上限 900 是为了给 4K/高 DPI 的大组件兜底，避免单帧回读过大。
+    /// </summary>
+    private const int MinFrameBackdropWidth = 160;
+
+    private const int MaxFrameBackdropWidth = 900;
+
+    /// <summary>输出宽度相对抓取区宽度的比例：1.0 表示不缩放。</summary>
+    private const double FrameBackdropScale = 1.0;
 
     /// <summary>采样模式的小图宽度。</summary>
     private const int SampledBackdropWidth = 240;
@@ -42,7 +56,11 @@ public abstract class WidgetWindowBase : Window
     private bool _frameCaptureEnabled;
     private bool _captureBusy;
     private int _changeStreak;
+    private int _frameBackdropWidth = 240;
     private bool _glassFallback;
+    private byte[]? _lastBackdrop;
+    private int _framePending;
+    private int _driftFrames;
     private bool _suppressState;
     private bool _disposed;
 
@@ -78,7 +96,11 @@ public abstract class WidgetWindowBase : Window
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         DpiChanged += OnDpiChanged;
         SizeChanged += OnWindowSizeChanged;
-        Loaded += (_, _) => ApplySkin();
+        Loaded += (_, _) =>
+        {
+            ApplySkin();
+            StartWidgetDump();
+        };
     }
 
     public WidgetState State { get; private set; }
@@ -145,14 +167,13 @@ public abstract class WidgetWindowBase : Window
         // 逐帧捕获（实验）优先；起不来就回到 GDI 采样，功能不降级。
         if (FrameCaptureEnabled)
         {
-            if (TryStartFrameCapture())
+            if (TryStartBakedCapture())
             {
-                // 帧本身已经过像素级降采样，交给双线性放大即可，省掉高斯模糊。
+                // 烘焙结果已带模糊与折射，再叠 BlurEffect 等于模糊两次。
                 glass.BlurEnabled = false;
-                StopGlassSampling();
 
-                // 位置可能刚被 ApplyState/DPI 校正改过，同步裁剪区域（跨屏会重建会话），
-                // 内部会顺带补一帧当前位置的背景。
+                // 抓屏改由采样节拍驱动（GDI 抓原尺寸 → GPU 烘焙），不再依赖 WGC 推帧。
+                StartGlassSampling();
                 UpdateFrameRegion();
                 return;
             }
@@ -194,6 +215,55 @@ public abstract class WidgetWindowBase : Window
         }
     }
 
+    /// <summary>
+    /// 启动"GDI 抓屏 + GPU 烘焙"链路：只配置管线，不建立 WGC 会话。
+    /// WGC 抓整屏时无法把本进程的分层窗口排除掉（实测会拍成黑块），GDI 可以。
+    /// </summary>
+    private bool TryStartBakedCapture()
+    {
+        if (_disposed || InteractiveElement is not Border card)
+        {
+            return false;
+        }
+
+        var bounds = WidgetBackdropSampler.Measure(this, card);
+        var cardBounds = WidgetBackdropSampler.MeasureCard(card);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (bounds is null || cardBounds is null || hwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        _frameSource ??= new WgcGlassFrameSource();
+        var dpi = VisualTreeHelper.GetDpi(card);
+        var material = GlassMaterialTokens.For(State.Skin);
+        _frameBackdropWidth = Math.Clamp(
+            (int)Math.Round(bounds.Value.Width * FrameBackdropScale),
+            MinFrameBackdropWidth,
+            MaxFrameBackdropWidth);
+
+        var configured = _frameSource.ConfigureBake(
+            hwnd,
+            bounds.Value,
+            cardBounds.Value,
+            _frameBackdropWidth,
+            material,
+            DesignTokens.RadiusLarge * dpi.DpiScaleX);
+
+        if (configured)
+        {
+            WidgetGlassCaptureStatus.ReportActive(State.Kind);
+        }
+        else
+        {
+            WidgetGlassCaptureStatus.ReportFallback(
+                State.Kind,
+                _frameSource.FailureReason ?? "玻璃管线启动失败");
+        }
+
+        return configured;
+    }
+
     private bool TryStartFrameCapture()
     {
         if (_disposed || InteractiveElement is not Border card)
@@ -207,8 +277,9 @@ public abstract class WidgetWindowBase : Window
         }
 
         var bounds = WidgetBackdropSampler.Measure(this, card);
+        var cardBounds = WidgetBackdropSampler.MeasureCard(card);
         var hwnd = new WindowInteropHelper(this).Handle;
-        if (bounds is null || hwnd == IntPtr.Zero)
+        if (bounds is null || cardBounds is null || hwnd == IntPtr.Zero)
         {
             return false;
         }
@@ -221,7 +292,22 @@ public abstract class WidgetWindowBase : Window
             _frameSource = source;
         }
 
-        var started = _frameSource.Start(hwnd, bounds.Value, 140);
+        // 圆角与折射参数按 DPI 换算到屏幕像素：着色器只在卡片边缘做弯光，
+        // 圆角半径算错会直接表现为"折射带跑偏"。
+        var dpi = VisualTreeHelper.GetDpi(card);
+        var material = GlassMaterialTokens.For(State.Skin);
+        _frameBackdropWidth = Math.Clamp(
+            (int)Math.Round(bounds.Value.Width * FrameBackdropScale),
+            MinFrameBackdropWidth,
+            MaxFrameBackdropWidth);
+
+        var started = _frameSource.Start(
+            hwnd,
+            bounds.Value,
+            cardBounds.Value,
+            _frameBackdropWidth,
+            material,
+            DesignTokens.RadiusLarge * dpi.DpiScaleX);
         if (started)
         {
             WidgetGlassCaptureStatus.ReportActive(State.Kind);
@@ -236,7 +322,12 @@ public abstract class WidgetWindowBase : Window
         return started;
     }
 
-    private void StopFrameCapture() => _frameSource?.Stop();
+    private void StopFrameCapture()
+    {
+        _frameSource?.Stop();
+        // 会话换了、组件挪了：清掉比较基准，下一帧必须重新上传。
+        _lastBackdrop = null;
+    }
 
     private void OnFrameSourceFailed()
     {
@@ -278,8 +369,22 @@ public abstract class WidgetWindowBase : Window
             return;
         }
 
-        var copy = ArrayPool<byte>.Shared.Rent(length);
-        Buffer.BlockCopy(pixels, 0, copy, 0, length);
+        // 与上一张上传过的图比较：几乎没变就不上传。上传会触发一次整窗软件合成，
+        // 桌面轻微变化（光标、光标闪烁、局部动画）不值得为它付这个代价。
+        if (ShouldSkipUpload(pixels, length))
+        {
+            GlassFrameStatistics.Record("skip", 0);
+            return;
+        }
+
+        // 上一帧还没被界面线程消费掉：直接丢这一帧，比排队或再拷一次都便宜。
+        // 这也是"回读少一次拷贝"的前提——不再复制，就必须保证缓冲不会被提前覆盖。
+        if (Interlocked.Exchange(ref _framePending, 1) == 1)
+        {
+            GlassFrameStatistics.Record("skip", 0);
+            return;
+        }
+
         try
         {
             Dispatcher.BeginInvoke(new Action(() =>
@@ -291,18 +396,31 @@ public abstract class WidgetWindowBase : Window
                         return;
                     }
 
-                    (Content as IWidgetGlassView)?.GlassSurface
-                        .SetBackdrop(copy, width, height, State.Skin);
+                    var uploadStarted = Stopwatch.GetTimestamp();
+                    try
+                    {
+                        (Content as IWidgetGlassView)?.GlassSurface
+                            .SetBackdrop(pixels, width, height, State.Skin);
+                        RememberBackdrop(pixels, length);
+                    }
+                    finally
+                    {
+                        GlassFrameStatistics.Record("upload", Stopwatch.GetElapsedTime(uploadStarted).TotalMilliseconds);
+                        Volatile.Write(ref _framePending, 0);
+                    }
                 }
                 finally
                 {
-                    ArrayPool<byte>.Shared.Return(copy);
+                    if (Volatile.Read(ref _framePending) == 1)
+                    {
+                        Volatile.Write(ref _framePending, 0);
+                    }
                 }
             }));
         }
         catch (TaskCanceledException)
         {
-            ArrayPool<byte>.Shared.Return(copy);
+            Volatile.Write(ref _framePending, 0);
         }
     }
 
@@ -315,21 +433,23 @@ public abstract class WidgetWindowBase : Window
         }
 
         var bounds = WidgetBackdropSampler.Measure(this, card);
+        var cardBounds = WidgetBackdropSampler.MeasureCard(card);
         var hwnd = new WindowInteropHelper(this).Handle;
-        if (bounds is null || hwnd == IntPtr.Zero || !_frameSource.TryUpdateRegion(hwnd, bounds.Value))
+        if (bounds is null
+            || cardBounds is null
+            || hwnd == IntPtr.Zero
+            || !_frameSource.TryUpdateRegion(hwnd, bounds.Value, cardBounds.Value))
         {
+            // 区域同步失败（跨屏、会话失效）时回到 CPU 采样，绝不重新拉起 WGC 会话：
+            // WGC 会看到本进程的分层窗口，卡片区固定是黑块。
             StopFrameCapture();
-            if (!TryStartFrameCapture())
+            if (Content is IWidgetGlassView view)
             {
-                if (Content is IWidgetGlassView view)
-                {
-                    view.GlassSurface.BlurEnabled = true;
-                }
-
-                StartGlassSampling();
-                RefreshGlassBackdrop();
+                view.GlassSurface.BlurEnabled = true;
             }
 
+            StartGlassSampling();
+            RefreshGlassBackdrop();
             return;
         }
 
@@ -337,7 +457,10 @@ public abstract class WidgetWindowBase : Window
         // 否则玻璃会停在上一个位置的画面上等下一次内容变化。
         if (refreshBackdrop)
         {
-            RefreshGlassBackdrop();
+            if (!_frameSource.IsBaked || !TryRefreshBakedFromCapture(_frameSource))
+            {
+                RefreshGlassBackdrop();
+            }
         }
     }
 
@@ -347,9 +470,16 @@ public abstract class WidgetWindowBase : Window
     /// 因此 30fps 的高频采样也不会卡住拖动。背景帧比对发现画面在动时，
     /// 会通知调度器把节拍抬到高频。
     /// </summary>
-    private void RefreshGlassBackdrop(bool force = false)
+    public void RefreshGlassBackdrop(bool force = false)
     {
         if (_disposed || !IsVisible)
+        {
+            return;
+        }
+
+        // 管线可用时统一走 "GDI 抓原尺寸 → GPU 烘焙"：静止与拖动同一条链路，
+        // 观感一致，也不会出现 WGC 拍到自己导致的黑块。
+        if (_frameSource is { IsBaked: true } baked && TryRefreshBakedFromCapture(baked))
         {
             return;
         }
@@ -395,17 +525,18 @@ public abstract class WidgetWindowBase : Window
         var sampler = _glassSampler;
         var area = bounds.Value;
         var skin = State.Skin;
+        var capturePadding = CapturePaddingDip(area, card);
 
         // 逐帧会话运行期间：GDI 只作为拖动时的补充，输出尺寸与 WGC 对齐，
         // 并且抓屏后仍保持“不参与捕获”，避免下一帧把组件自己拍进去。
         var frameCapture = _frameSource is { IsRunning: true };
-        var widthLimit = frameCapture ? FrameBackdropWidth : SampledBackdropWidth;
+        var widthLimit = frameCapture ? _frameBackdropWidth : SampledBackdropWidth;
         ThreadPool.QueueUserWorkItem(_ =>
         {
             var captured = false;
             var width = 0;
             var height = 0;
-            var changed = false;
+            var changePermille = 0;
             try
             {
                 captured = sampler.TryCapture(
@@ -413,9 +544,8 @@ public abstract class WidgetWindowBase : Window
                     area,
                     out width,
                     out height,
-                    out changed,
-                    widthLimit,
-                    frameCapture);
+                    out changePermille,
+                    widthLimit);
             }
             catch (ExternalException)
             {
@@ -434,7 +564,7 @@ public abstract class WidgetWindowBase : Window
 
                     try
                     {
-                        ApplyCapturedBackdrop(captured, width, height, changed, force, glass, sampler, skin);
+                        ApplyCapturedBackdrop(captured, width, height, changePermille, force, glass, sampler, skin, capturePadding);
                     }
                     catch (Exception)
                     {
@@ -450,42 +580,188 @@ public abstract class WidgetWindowBase : Window
         });
     }
 
+    /// <summary>
+    /// 应用一帧抓屏结果。<paramref name="changePermille"/> 是差异占比（千分比），
+    /// 按幅度分两档决定升频：大面积变化（滚动/视频/切页，≥4%）单帧立即升频；
+    /// 小面积变化（闪烁光标、跳秒时钟，1.5%–4%）仍要连续两帧，避免长期顶在 30fps 耗电。
+    /// </summary>
     private void ApplyCapturedBackdrop(
         bool captured,
         int width,
         int height,
-        bool changed,
+        int changePermille,
         bool force,
         WidgetGlassSurface glass,
         WidgetBackdropSampler sampler,
-        WidgetSkin skin)
+        WidgetSkin skin,
+        Thickness capturePadding)
     {
         if (captured)
         {
             // 画面没变就不重复上传纹理，静止时只花一次缩小与比对的成本；
             // 拖动时位置在变，即使像素差异低于阈值也必须刷新。
-            if (changed || force || !glass.HasFrame)
+            if (changePermille > 0 || force || !glass.HasFrame)
             {
-                glass.SetBackdrop(sampler.Pixels, width, height, skin);
+                var uploadStarted = Stopwatch.GetTimestamp();
+                glass.SetBackdrop(sampler.Pixels, width, height, skin, capturePadding);
+                GlassFrameStatistics.Record("upload", Stopwatch.GetElapsedTime(uploadStarted).TotalMilliseconds);
             }
 
-            // 只有连续两帧都在变才认为“背景在动”（视频/滚动）；
-            // 每秒跳一次的时钟、闪烁的光标只会命中一帧，不把节拍顶到 30fps。
-            _changeStreak = changed ? _changeStreak + 1 : 0;
-            if (_changeStreak >= 2)
+            if (changePermille >= WidgetBackdropSampler.ImmediatePermille)
             {
+                _changeStreak = 0;
                 _glassScheduler?.NotifyActivity();
+            }
+            else if (changePermille >= WidgetBackdropSampler.ChangePermille)
+            {
+                _changeStreak++;
+                if (_changeStreak >= 2)
+                {
+                    _glassScheduler?.NotifyActivity();
+                }
+            }
+            else
+            {
+                _changeStreak = 0;
             }
 
             return;
         }
 
         glass.Clear();
+        _changeStreak = 0;
         _glassFallback = true;
         if (InteractiveElement is Border current)
         {
             WidgetSkinVisuals.ApplyFallback(current);
         }
+    }
+
+    /// <summary>
+    /// 与上一张已上传的图做稀疏比较，决定这一帧要不要上传。
+    ///
+    /// 三条规则：
+    /// ① 采样点完全没变 → 跳过（真正的静止，跳多久都安全）；
+    /// ② 变化点少于 1% → 视为"噪声级变化"，先记一次漂移；
+    /// ③ 漂移累计 6 帧（约 200ms）→ 强制上传一次。
+    /// 第 ③ 条是必须的：渐变画面（视频淡入、壁纸缓慢过渡）每帧只差一点点，
+    /// 只按单帧阈值判断会永远跳过，玻璃就冻在那儿了。
+    /// </summary>
+    private bool ShouldSkipUpload(byte[] pixels, int length)
+    {
+        var previous = _lastBackdrop;
+        if (previous is null || previous.Length != length)
+        {
+            return false;
+        }
+
+        // 质数步长取样，避免采样点与行宽对齐后整列落空。
+        const int stride = 131 * 4;
+        var sampled = 0;
+        var changed = 0;
+        for (var i = 0; i + 2 < length; i += stride)
+        {
+            sampled++;
+            if (Math.Abs(pixels[i] - previous[i]) > 3
+                || Math.Abs(pixels[i + 1] - previous[i + 1]) > 3
+                || Math.Abs(pixels[i + 2] - previous[i + 2]) > 3)
+            {
+                changed++;
+            }
+        }
+
+        if (sampled == 0)
+        {
+            return false;
+        }
+
+        if (changed == 0)
+        {
+            _driftFrames = 0;
+            return true;
+        }
+
+        if (changed * 100 < sampled)
+        {
+            _driftFrames++;
+            return _driftFrames < 6;
+        }
+
+        _driftFrames = 0;
+        return false;
+    }
+
+    private void RememberBackdrop(byte[] pixels, int length)
+    {
+        if (_lastBackdrop is null || _lastBackdrop.Length != length)
+        {
+            _lastBackdrop = new byte[length];
+        }
+
+        Buffer.BlockCopy(pixels, 0, _lastBackdrop, 0, length);
+    }
+
+    /// <summary>
+    /// 调试用：LUMINA_DUMP_WIDGET=1 时把组件自身的可视树渲染成 PNG（灰底合成，便于看透明区）。
+    /// 与截屏 API 无关，纯 WPF 渲染，不触发任何安全限制。
+    /// </summary>
+    private DispatcherTimer? _dumpTimer;
+    private int _dumpIndex;
+
+    private void StartWidgetDump()
+    {
+        if (Environment.GetEnvironmentVariable("LUMINA_DUMP_WIDGET") != "1" || _dumpTimer is not null)
+        {
+            return;
+        }
+
+        _dumpTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromSeconds(3),
+        };
+        _dumpTimer.Tick += (_, _) =>
+        {
+            try
+            {
+                DumpWidgetPng();
+            }
+            catch (Exception)
+            {
+                // 诊断用途。
+            }
+        };
+        _dumpTimer.Start();
+
+    }
+
+    private void DumpWidgetPng()
+    {
+        if (!IsVisible || ActualWidth < 8 || ActualHeight < 8)
+        {
+            return;
+        }
+
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var width = (int)Math.Ceiling(ActualWidth * dpi.DpiScaleX);
+        var height = (int)Math.Ceiling(ActualHeight * dpi.DpiScaleY);
+        var bitmap = new RenderTargetBitmap(width, height, 96 * dpi.DpiScaleX, 96 * dpi.DpiScaleY, PixelFormats.Pbgra32);
+
+        // 先铺中灰：组件的透明区域在 PNG 里需要可见，否则看起来像"全黑"。
+        var backdrop = new DrawingVisual();
+        using (var context = backdrop.RenderOpen())
+        {
+            context.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x80, 0x80, 0x80)), null, new Rect(0, 0, ActualWidth, ActualHeight));
+        }
+
+        bitmap.Render(backdrop);
+        bitmap.Render(this);
+
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        _dumpIndex++;
+        var path = Path.Combine(Path.GetTempPath(), $"lumina-widget-{State.Kind}-{_dumpIndex:D3}.png");
+        using var stream = File.Create(path);
+        encoder.Save(stream);
     }
 
     private void StartDragRefresh()
@@ -512,7 +788,52 @@ public abstract class WidgetWindowBase : Window
 
     private void StopDragRefresh() => _dragRefreshTimer?.Stop();
 
-    /// <summary>拖动中的一次刷新：先同步裁剪区域，再抓一帧当前位置的背景。</summary>
+    /// <summary>把抓屏区域实际保留的外扩像素换算回 WPF 设备无关单位。</summary>
+    private static Thickness CapturePaddingDip(CaptureBounds bounds, FrameworkElement card)
+    {
+        var dpi = VisualTreeHelper.GetDpi(card);
+        return new Thickness(
+            bounds.PadLeft / dpi.DpiScaleX,
+            bounds.PadTop / dpi.DpiScaleY,
+            bounds.PadRight / dpi.DpiScaleX,
+            bounds.PadBottom / dpi.DpiScaleY);
+    }
+
+    /// <summary>诊断：源图里卡片矩形的平均亮度，用来区分"抓屏就是黑"与"管线输出黑"。</summary>
+    private static double CardMean(byte[] pixels, int width, int height, CaptureBounds area, CaptureBounds card)
+    {
+        var left = Math.Clamp(card.Left - area.Left, 0, width - 1);
+        var top = Math.Clamp(card.Top - area.Top, 0, height - 1);
+        var right = Math.Clamp(left + card.Width, left + 1, width);
+        var bottom = Math.Clamp(top + card.Height, top + 1, height);
+        var stepX = Math.Max(1, (right - left) / 40);
+        var stepY = Math.Max(1, (bottom - top) / 40);
+        var sum = 0.0;
+        var count = 0;
+        for (var y = top; y < bottom; y += stepY)
+        {
+            var row = y * width * 4;
+            for (var x = left; x < right; x += stepX)
+            {
+                var i = row + (x * 4);
+                if (i + 2 >= pixels.Length)
+                {
+                    continue;
+                }
+
+                sum += (0.114 * pixels[i]) + (0.587 * pixels[i + 1]) + (0.299 * pixels[i + 2]);
+                count++;
+            }
+        }
+
+        return count == 0 ? 0 : sum / count;
+    }
+
+    /// <summary>
+    /// 拖动中的一次刷新：先同步裁剪区域；GPU 烘焙可用时把 GDI 抓到的原尺寸像素
+    /// 交给同一条管线，保证拖动与静止是同一套观感（否则拖动时是清晰未模糊的放大图，
+    /// 边拖边闪），只有管线不可用时才退回原来的小图路径。
+    /// </summary>
     private void RefreshWhileDragging()
     {
         if (_disposed)
@@ -520,12 +841,138 @@ public abstract class WidgetWindowBase : Window
             return;
         }
 
-        if (_frameSource is { IsRunning: true })
+        if (_frameSource is { IsRunning: true } source)
         {
             UpdateFrameRegion(refreshBackdrop: false);
+            if (source.IsBaked && TryRefreshBakedFromCapture(source))
+            {
+                return;
+            }
         }
 
         RefreshGlassBackdrop(force: true);
+    }
+
+    /// <summary>
+    /// 无关位置的"补一帧"链路：GDI 抓原尺寸 → GPU 管线 → 上传纹理。
+    /// 拖动中每 33ms 调用一次，松手与位置校正时各调用一次；
+    /// 与 <see cref="RefreshGlassBackdrop"/> 共用 <c>_captureBusy</c>，两者不会并发。
+    /// </summary>
+    private bool TryRefreshBakedFromCapture(WgcGlassFrameSource source)
+    {
+        if (InteractiveElement is not Border card || _captureBusy)
+        {
+            return false;
+        }
+
+        var bounds = WidgetBackdropSampler.Measure(this, card);
+        var cardRect = WidgetBackdropSampler.MeasureCard(card);
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (bounds is null || cardRect is null || hwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        _captureBusy = true;
+        var sampler = _glassSampler;
+        var area = bounds.Value;
+        var cardArea = cardRect.Value;
+        var skin = State.Skin;
+        var capturePadding = CapturePaddingDip(area, card);
+
+        ThreadPool.QueueUserWorkItem(state =>
+        {
+            byte[]? copy = null;
+            var length = 0;
+            var width = 0;
+            var height = 0;
+
+            try
+            {
+                // 原尺寸抓取：管线的降采样与模糊都按屏幕像素工作，提前缩小会二次损失信息。
+                var captured = sampler.TryCapture(
+                        hwnd,
+                        area,
+                        out var capturedWidth,
+                        out var capturedHeight,
+                        out _,
+                        area.Width,
+                        raw: true);
+                var cardMean = captured
+                    ? CardMean(sampler.Pixels, capturedWidth, capturedHeight, area, cardArea)
+                    : 0;
+                var cropMean = captured
+                    ? CardMean(sampler.Pixels, capturedWidth, capturedHeight, area, area)
+                    : 0;
+                GlassDiagnostics.Report(
+                    $"gdi capture ok={captured} area=({area.Left},{area.Top},{area.Width},{area.Height}) "
+                    + $"src={capturedWidth}x{capturedHeight} cardSrcMean={cardMean:F1} cropSrcMean={cropMean:F1}");
+
+                // 自捕获挖洞：卡片区纯黑、周围却正常。这类帧不上屏，交给下一拍重抓；
+                // 采样由独立节拍驱动，所以"跳过"不会像丢帧保持那样把画面冻住。
+                if (captured && cardMean < 6 && cropMean > 25)
+                {
+                    GlassFrameStatistics.Record("hole", 0);
+                    captured = false;
+                }
+
+                if (captured
+                    && source.TryBakeFromBytes(
+                        sampler.Pixels,
+                        capturedWidth,
+                        capturedHeight,
+                        out var baked,
+                        out var bakedWidth,
+                        out var bakedHeight))
+                {
+                    length = bakedWidth * bakedHeight * 4;
+                    copy = ArrayPool<byte>.Shared.Rent(length);
+                    Buffer.BlockCopy(baked, 0, copy, 0, length);
+                    width = bakedWidth;
+                    height = bakedHeight;
+                }
+            }
+            catch (ExternalException)
+            {
+                // 抓屏被系统拒绝：保持上一帧，不要让异常冒到线程池。
+            }
+
+            var pending = copy;
+            try
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _captureBusy = false;
+                    try
+                    {
+                        if (_disposed || pending is null || width <= 0 || height <= 0)
+                        {
+                            return;
+                        }
+
+                        (Content as IWidgetGlassView)?.GlassSurface
+                            .SetBackdrop(pending, width, height, skin, capturePadding);
+                    }
+                    finally
+                    {
+                        if (pending is not null)
+                        {
+                            ArrayPool<byte>.Shared.Return(pending);
+                        }
+                    }
+                }));
+            }
+            catch (Exception ex) when (ex is TaskCanceledException or InvalidOperationException)
+            {
+                _captureBusy = false;
+                if (pending is not null)
+                {
+                    ArrayPool<byte>.Shared.Return(pending);
+                }
+            }
+        });
+
+        return true;
     }
 
     private void StartGlassSampling()
@@ -570,9 +1017,18 @@ public abstract class WidgetWindowBase : Window
 
         SnapToEdges();
         _glassScheduler?.NotifyActivity();
-        if (_frameSource is { IsRunning: true })
+
+        if (_frameSource is { IsRunning: true } source)
         {
-            UpdateFrameRegion();
+            UpdateFrameRegion(refreshBackdrop: false);
+
+            // 松手后同样要走 GPU 烘焙：否则一张 240px 的原图会盖掉烘焙结果，
+            // 表现为"松手瞬间变清晰"，之后要等到下一次内容变化才恢复。
+            if (source.IsBaked && TryRefreshBakedFromCapture(source))
+            {
+                return;
+            }
+
             RefreshGlassBackdrop();
             return;
         }

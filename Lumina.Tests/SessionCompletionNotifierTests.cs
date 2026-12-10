@@ -45,6 +45,12 @@ public class SessionCompletionNotifierTests
         Assert.Equal(NotificationSoundCatalog.Chime2, sound.LastSoundId);
         Assert.Equal("番茄钟完成", alert!.Title);
         Assert.Contains("1 轮", alert.Body);
+
+        // 系统气泡是 fire-and-forget（生产代码里 `_ = ShowSystemToastAsync`），
+        // 全量并行跑时它可能还没落地就轮到断言，必须等而不是直接读。
+        Assert.True(
+            SpinWait.SpinUntil(() => notifier.LastTitle is not null, TimeSpan.FromSeconds(3)),
+            "系统通知未在预期时间内发出");
         Assert.Equal("番茄钟完成", notifier.LastTitle);
     }
 

@@ -3,6 +3,7 @@ using System.Windows.Threading;
 using Lumina.Domain.Enums;
 using Lumina.Services.Configuration;
 using Lumina.Services.Contracts;
+using Lumina.Services.Widgets;
 
 namespace Lumina.Widgets;
 
@@ -221,14 +222,30 @@ public sealed class WidgetHost : IWidgetHost, IDisposable
         PreferenceKeys.TimerWidgetCompact,
         PreferenceDefaults.TimerWidgetCompact);
 
-    /// <summary>玻璃层是否使用 WGC 逐帧捕获；只对亚克力/液态玻璃生效。</summary>
-    private bool FrameCaptureEnabled => _settings.Get(
-        PreferenceKeys.WidgetGlassCapture,
-        PreferenceDefaults.WidgetGlassCapture);
+    /// <summary>
+    /// 玻璃层是否使用 WGC 逐帧捕获；只对亚克力/液态玻璃生效。
+    /// 两个条件同时成立才启用：实验开关打开，且「录屏友好」档位允许（智能档遇到远程会话会让位）。
+    /// </summary>
+    private bool FrameCaptureEnabled
+    {
+        get
+        {
+            if (!_settings.Get(PreferenceKeys.WidgetGlassCapture, PreferenceDefaults.WidgetGlassCapture))
+            {
+                return false;
+            }
+
+            var mode = GlassCapturePolicy.Parse(_settings.Get(
+                PreferenceKeys.WidgetGlassRecording,
+                PreferenceDefaults.WidgetGlassRecording));
+
+            return GlassCapturePolicy.ShouldUseFrameCapture(mode, RemoteSession.IsActive);
+        }
+    }
 
     private void OnSettingChanged(SettingChanged change)
     {
-        if (change.Key == PreferenceKeys.WidgetGlassCapture)
+        if (change.Key is PreferenceKeys.WidgetGlassCapture or PreferenceKeys.WidgetGlassRecording)
         {
             var capture = FrameCaptureEnabled;
             foreach (var window in _windows.Values)
@@ -284,6 +301,15 @@ public sealed class WidgetHost : IWidgetHost, IDisposable
     }
 
     public void PersistLayout() => FlushLayout();
+
+    /// <summary>主题变化后强制所有已显示的玻璃组件重抓一帧背景。</summary>
+    public void RefreshGlassBackdrops()
+    {
+        foreach (var window in _windows.Values)
+        {
+            window.RefreshGlassBackdrop(force: true);
+        }
+    }
 
     /// <summary>
     /// 唤醒、解锁或显示器变化后，把所有已显示小组件收敛到当前屏幕工作区。

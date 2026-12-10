@@ -73,13 +73,13 @@ public interface IVaultService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// 新增条目。<paramref name="entry"/> 的 <c>EncryptedPassword</c>/<c>EncryptedNote</c>
-    /// 传 UTF-8 明文，服务内加密后落库；返回值与列表都只含密文。
+    /// 新增条目。<paramref name="entry"/> 的 <c>EncryptedPassword</c>/<c>EncryptedNote</c>/
+    /// <c>EncryptedFields</c> 传 UTF-8 明文，服务内加密后落库；返回值与列表都只含密文。
     /// </summary>
     Task AddEntryAsync(VaultEntry entry, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// 更新条目。密码/备注字段为 <c>null</c> 表示保持原值，传空数组表示清除；
+    /// 更新条目。密码/备注/类别字段为 <c>null</c> 表示保持原值，传空数组表示清除；
     /// 其余字段以传入值为准。
     /// </summary>
     Task UpdateEntryAsync(VaultEntry entry, CancellationToken cancellationToken = default);
@@ -92,10 +92,29 @@ public interface IVaultService
     /// <summary>解密备注用于详情展示，不更新使用时间。</summary>
     Task<string> RevealNoteAsync(long id, CancellationToken cancellationToken = default);
 
-    /// <summary>读取编辑用明文草稿（密码与备注解密），不更新使用时间。</summary>
+    /// <summary>
+    /// 读取详情展示用的类别字段快照：非敏感值直接返回，敏感字段只返回「是否已填写」，
+    /// 具体值需通过 <see cref="RevealFieldAsync"/> 单独解密。
+    /// </summary>
+    Task<VaultFieldSnapshot> ReadFieldsForDisplayAsync(
+        long id,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 解密单个类别专属字段；敏感字段会更新使用时间。字段不存在时返回空字符串。
+    /// </summary>
+    Task<string> RevealFieldAsync(
+        long id,
+        string fieldKey,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>读取编辑用明文草稿（密码、备注与类别字段解密），不更新使用时间。</summary>
     Task<VaultEntryDraft?> ReadDraftAsync(long id, CancellationToken cancellationToken = default);
 
-    /// <summary>保存编辑草稿：<paramref name="id"/> 为 0 时新增，否则更新。</summary>
+    /// <summary>
+    /// 保存编辑草稿：<paramref name="id"/> 为 0 时新增，否则更新。
+    /// 保存前按类别字段定义做长度与格式校验，失败抛 <c>VaultValidationException</c>。
+    /// </summary>
     Task<VaultEntry> SaveDraftAsync(
         VaultEntryDraft draft,
         long id = 0,

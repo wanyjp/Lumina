@@ -29,22 +29,36 @@
                         <Border x:Name="Card"
                                 Style="{StaticResource Theme.Card}"
                                 Margin="0,0,10,10"
-                                Padding="13">
-                            <StackPanel>
+                                Padding="14,12">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+
                                 <TextBlock Text="{Binding CityName}"
-                                           Style="{StaticResource Theme.Text.Caption}"
-                                           HorizontalAlignment="Center" />
-                                <TextBlock Text="{Binding TimeText}"
-                                           Style="{StaticResource Theme.Text.Mono}"
-                                           FontSize="21"
+                                           Style="{StaticResource Theme.Text.Base}"
+                                           FontSize="16"
                                            FontWeight="SemiBold"
-                                           HorizontalAlignment="Center"
-                                           Margin="0,6,0,0" />
-                                <TextBlock Text="{Binding DateText}"
-                                           Style="{StaticResource Theme.Text.Caption}"
-                                           HorizontalAlignment="Center"
-                                           Margin="0,4,0,0" />
-                            </StackPanel>
+                                           VerticalAlignment="Center"
+                                           Margin="0,0,10,0"
+                                           TextTrimming="CharacterEllipsis" />
+
+                                <StackPanel Grid.Column="1"
+                                            HorizontalAlignment="Right"
+                                            VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding TimeText}"
+                                               Style="{StaticResource Theme.Text.Mono}"
+                                               FontSize="24"
+                                               FontWeight="SemiBold"
+                                               HorizontalAlignment="Right" />
+                                    <TextBlock Text="{Binding DateText}"
+                                               Style="{StaticResource Theme.Text.Caption}"
+                                               FontSize="13"
+                                               HorizontalAlignment="Right"
+                                               Margin="0,3,0,0" />
+                                </StackPanel>
+                            </Grid>
                         </Border>
                         <DataTemplate.Triggers>
                             <DataTrigger Binding="{Binding IsSelected}" Value="True">

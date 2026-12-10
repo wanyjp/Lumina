@@ -37,6 +37,7 @@ using Lumina.Services.Security;
 using Lumina.Services.Settings;
 using Lumina.Services.Todos;
 using Lumina.Services.Vault;
+using Lumina.Services.Widgets;
 using Lumina.SystemAdapters.Audio;
 using Lumina.SystemAdapters.Clipboard;
 using Lumina.SystemAdapters.Compatibility;
@@ -69,14 +70,17 @@ public static class CompositionRoot
 
         services.AddLogging(builder =>
         {
-            builder.SetMinimumLevel(LogLevel.Information);
+            // 诊断期可以用环境变量临时抬高日志级别（LUMINA_LOG_LEVEL=Debug），
+            // 不改配置、不影响普通用户；默认仍是 Information。
+            var level = ResolveLogLevel();
+            builder.SetMinimumLevel(level);
             builder.AddProvider(new RollingFileLoggerProvider(new RollingFileLoggerOptions
             {
                 Directory = AppPaths.LogsDirectory,
                 FileName = "app.log",
                 MaxFileBytes = 5 * 1024 * 1024,
                 RetainedFiles = 3,
-                MinimumLevel = LogLevel.Information,
+                MinimumLevel = level,
             }));
         });
 
@@ -178,10 +182,25 @@ public static class CompositionRoot
         services.AddSingleton<INoiseAudioOutput, WasapiNoiseOutput>();
         services.AddSingleton<INoiseMixer, NoiseMixer>();
 
-        return services.BuildServiceProvider(new ServiceProviderOptions
+        var provider = services.BuildServiceProvider(new ServiceProviderOptions
         {
             ValidateOnBuild = true,
             ValidateScopes = true,
         });
+
+        // 玻璃烘焙的按秒统计接到日志上（Debug 级，默认被过滤）。
+        var glassLogger = provider.GetRequiredService<ILoggerFactory>().CreateLogger("Lumina.Glass");
+        GlassFrameStatistics.Attach(glassLogger);
+        GlassDiagnostics.Attach(glassLogger);
+
+        return provider;
+    }
+
+    private static LogLevel ResolveLogLevel()
+    {
+        var raw = Environment.GetEnvironmentVariable("LUMINA_LOG_LEVEL");
+        return Enum.TryParse<LogLevel>(raw, ignoreCase: true, out var level) && Enum.IsDefined(level)
+            ? level
+            : LogLevel.Information;
     }
 }

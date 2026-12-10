@@ -1,11 +1,24 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
+using Lumina.Services.Theming;
 
 namespace Lumina.Widgets;
 
-/// <summary>屏幕像素坐标下的抓屏区域。</summary>
-internal readonly record struct CaptureBounds(int Left, int Top, int Width, int Height);
+/// <summary>
+/// 屏幕像素坐标下的抓屏区域。四个 Pad 是这张图实际包含的外扩边距（像素），
+/// 窗口贴到屏幕边缘时会被工作区裁掉：界面层必须按真实边距摆放背景图，
+/// 否则会把裁窄的图横向拉满卡片，表现为"到边缘突然变成放大的极度模糊"。
+/// </summary>
+internal readonly record struct CaptureBounds(
+    int Left,
+    int Top,
+    int Width,
+    int Height,
+    int PadLeft = 0,
+    int PadTop = 0,
+    int PadRight = 0,
+    int PadBottom = 0);
 
 /// <summary>
 /// 组件玻璃层的背景采样器：抓屏、盒式降采样、提色，并判断画面是否变化。
@@ -15,10 +28,11 @@ internal readonly record struct CaptureBounds(int Left, int Top, int Width, int 
 /// </summary>
 internal sealed class WidgetBackdropSampler
 {
-    private const uint WdaNone = 0x0;
-    private const uint WdaExcludeFromCapture = 0x11;
     private const uint SrcCopy = 0x00CC0020;
     private const int Halftone = 4;
+
+    private const uint WdaNone = 0x0;
+    private const uint WdaExcludeFromCapture = 0x11;
 
     private const int SmXVirtualScreen = 76;
     private const int SmYVirtualScreen = 77;
@@ -28,26 +42,24 @@ internal sealed class WidgetBackdropSampler
     /// <summary>扩散后的目标宽度（像素）：越小越“液态”，但颜色层次会减少。</summary>
     private const int DiffuseWidth = 240;
 
-    /// <summary>玻璃对背景的饱和度增益，接近系统材质对桌面色彩的“提色”效果。</summary>
-    private const double Saturation = 1.18;
-
-    private const int BrightnessLift = 4;
-
     /// <summary>单通道累计差值超过该值视为该像素发生了变化。</summary>
     private const int ChangeThreshold = 36;
 
     /// <summary>
-    /// 变化像素占比达到该百分比才判定“画面在动”。取 3% 是为了忽略角落里跳秒的时钟、
-    /// 闪烁的光标这类局部动画，避免它们把采样长期顶在 30fps。
+    /// 判定"画面在动"的差异像素占比（千分比）。
+    /// 取 1.5% 而不是旧版 3%：旧阈值配合"连续两帧"的判据，最坏要 0.8–1.2 秒才升到 30fps，
+    /// 肉眼就是"背景卡住了"。占比达到 <see cref="ImmediatePermille"/> 时单帧即可升频，
+    /// 低于它则仍要连续两帧，避免闪烁的光标、跳秒的时钟长期把采样顶在 30fps。
     /// </summary>
-    private const int ChangePercent = 3;
+    internal const int ChangePermille = 15;
+
+    /// <summary>达到该占比（4%）视为"确定在动"（滚动、视频、切页），单帧直接升频。</summary>
+    internal const int ImmediatePermille = 40;
 
     private byte[] _stage = Array.Empty<byte>();
     private byte[] _pixels = Array.Empty<byte>();
+    private byte[] _lastPixels = Array.Empty<byte>();
     private int _frameCount;
-
-    [DllImport("user32.dll")]
-    private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int index);
@@ -102,8 +114,48 @@ internal sealed class WidgetBackdropSampler
     [DllImport("dwmapi.dll")]
     private static extern int DwmFlush();
 
-    /// <summary>降采样后的 BGRA 像素，可直接写入 <c>WriteableBitmap</c>。</summary>
-    public byte[] Pixels => _pixels;
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+
+    /// <summary>
+    /// 最近一次抓屏的结果：默认是降采样 + 提色后的小图；
+    /// <c>raw</c> 模式下是原尺寸、未提色的像素（供 GPU 管线二次加工）。
+    /// </summary>
+    public byte[] Pixels => _lastPixels;
+
+    /// <summary>
+    /// 纯几何计算：卡片矩形按四个方向外扩后被虚拟屏幕裁剪的结果。
+    /// 独立成方法便于单测边缘/负坐标显示器场景，不依赖 WPF 窗口。
+    /// </summary>
+    internal static CaptureBounds FromCard(
+        int cardLeft,
+        int cardTop,
+        int cardWidth,
+        int cardHeight,
+        int padX,
+        int padY,
+        int virtualLeft,
+        int virtualTop,
+        int virtualWidth,
+        int virtualHeight)
+    {
+        var cardRight = cardLeft + cardWidth;
+        var cardBottom = cardTop + cardHeight;
+        var left = Math.Max(virtualLeft, cardLeft - padX);
+        var top = Math.Max(virtualTop, cardTop - padY);
+        var right = Math.Min(virtualLeft + virtualWidth, cardRight + padX);
+        var bottom = Math.Min(virtualTop + virtualHeight, cardBottom + padY);
+
+        return new CaptureBounds(
+            left,
+            top,
+            Math.Max(0, right - left),
+            Math.Max(0, bottom - top),
+            Math.Max(0, cardLeft - left),
+            Math.Max(0, cardTop - top),
+            Math.Max(0, right - cardRight),
+            Math.Max(0, bottom - cardBottom));
+    }
 
     /// <summary>
     /// 计算卡片四周外扩 <paramref name="padding"/> DIP 的屏幕像素区域（须在 UI 线程调用）。
@@ -140,45 +192,83 @@ internal sealed class WidgetBackdropSampler
             return null;
         }
 
-        var left = Math.Max(virtualLeft, (int)Math.Round(origin.X) - padX);
-        var top = Math.Max(virtualTop, (int)Math.Round(origin.Y) - padY);
-        var right = Math.Min(virtualLeft + virtualWidth, (int)Math.Round(origin.X) + width + padX);
-        var bottom = Math.Min(virtualTop + virtualHeight, (int)Math.Round(origin.Y) + height + padY);
-        var captureWidth = right - left;
-        var captureHeight = bottom - top;
-        if (captureWidth < 8 || captureHeight < 8)
+        var bounds = FromCard(
+            (int)Math.Round(origin.X),
+            (int)Math.Round(origin.Y),
+            width,
+            height,
+            padX,
+            padY,
+            virtualLeft,
+            virtualTop,
+            virtualWidth,
+            virtualHeight);
+        if (bounds.Width < 8 || bounds.Height < 8)
         {
             return null;
         }
 
-        return new CaptureBounds(left, top, captureWidth, captureHeight);
+        return bounds;
+    }
+
+    /// <summary>
+    /// 计算卡片自身的屏幕像素矩形（不含外扩）。着色器用它定位圆角与折射带：
+    /// 折射只允许发生在卡片边缘，中心必须保持平直。
+    /// </summary>
+    public static CaptureBounds? MeasureCard(FrameworkElement card)
+    {
+        if (card.ActualWidth < 4 || card.ActualHeight < 4)
+        {
+            return null;
+        }
+
+        Point origin;
+        try
+        {
+            origin = card.PointToScreen(new Point(0, 0));
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+
+        var dpi = VisualTreeHelper.GetDpi(card);
+        return new CaptureBounds(
+            (int)Math.Round(origin.X),
+            (int)Math.Round(origin.Y),
+            (int)Math.Ceiling(card.ActualWidth * dpi.DpiScaleX),
+            (int)Math.Ceiling(card.ActualHeight * dpi.DpiScaleY));
     }
 
     /// <summary>
     /// 抓取指定区域并生成小尺寸背景。可在后台线程调用。
-    /// <paramref name="changed"/> 表示与上一帧相比画面是否明显变化。
-    /// <paramref name="widthLimit"/> 与逐帧捕获共用同一套降采样比例，避免两条路径
-    /// 产出不同尺寸的纹理；<paramref name="keepExcluded"/> 用于逐帧会话运行期间
-    /// 保持“不参与捕获”，否则恢复 WDA_NONE 会让组件拍到自己。
+    /// <paramref name="changePermille"/> 表示与上一帧相比差异像素的千分比（0–1000），
+    /// 调用方据此决定是立即升频（真实运动）还是要求连续两帧（局部闪烁）。
+    /// <paramref name="widthLimit"/> 与烘焙路径共用同一套降采样比例，避免两条路径
+    /// 产出不同尺寸的纹理；
+    /// <paramref name="raw"/> 为 true 时按原尺寸抓取且不做提色，交给 GPU 管线统一处理
+    /// （拖动期间用，保证与 WGC 帧同一套观感）。
     /// </summary>
     public bool TryCapture(
         IntPtr hwnd,
         CaptureBounds bounds,
         out int width,
         out int height,
-        out bool changed,
+        out int changePermille,
         int widthLimit = DiffuseWidth,
-        bool keepExcluded = false)
+        bool raw = false)
     {
         width = 0;
         height = 0;
-        changed = false;
+        changePermille = 0;
         if (hwnd == IntPtr.Zero || bounds.Width < 8 || bounds.Height < 8)
         {
             return false;
         }
 
-        var factor = Math.Max(1, (int)Math.Round(bounds.Width / (double)Math.Max(48, widthLimit)));
+        var factor = raw
+            ? 1
+            : Math.Max(1, (int)Math.Round(bounds.Width / (double)Math.Max(48, widthLimit)));
         var targetWidth = Math.Max(4, bounds.Width / factor);
         var targetHeight = Math.Max(4, bounds.Height / factor);
         var bufferSize = targetWidth * targetHeight * 4;
@@ -196,17 +286,16 @@ internal sealed class WidgetBackdropSampler
         var memory = IntPtr.Zero;
         var dib = IntPtr.Zero;
         var previous = IntPtr.Zero;
-        var excluded = false;
         var captured = false;
+        var excluded = false;
         try
         {
+            // 实测 GetDC(NULL) + BitBlt 在本机（Win11 26100）仍会把分层窗口拍进去：
+            // 导出的烘焙帧里出现组件自己的蓝色卡片与三个按钮，形成自捕获回授，
+            // 表现为"背景是白的、组件却是蓝的，而且看不到屏幕背景"。
+            // 抓屏期间临时给自身窗口加 WDA_EXCLUDEFROMCAPTURE，让 DWM 在 BitBlt 中跳过它；
+            // 抓完立即恢复，避免长期影响录屏可见性。DwmFlush 等一帧合成再取像素。
             excluded = SetWindowDisplayAffinity(hwnd, WdaExcludeFromCapture);
-            if (!excluded)
-            {
-                return false;
-            }
-
-            // 等待一次桌面合成，确保“排除自身”在抓屏前已生效。
             DwmFlush();
 
             memory = CreateCompatibleDC(screen);
@@ -257,6 +346,12 @@ internal sealed class WidgetBackdropSampler
         }
         finally
         {
+            // 无论抓屏成功与否都恢复亲和性；否则窗口会在录屏/远程里持续消失。
+            if (excluded)
+            {
+                SetWindowDisplayAffinity(hwnd, WdaNone);
+            }
+
             if (previous != IntPtr.Zero && memory != IntPtr.Zero)
             {
                 SelectObject(memory, previous);
@@ -273,11 +368,6 @@ internal sealed class WidgetBackdropSampler
             }
 
             ReleaseDC(IntPtr.Zero, screen);
-            if (excluded)
-            {
-                // 逐帧会话运行时要保持排除，否则下一次捕获会把组件自己拍进去。
-                SetWindowDisplayAffinity(hwnd, keepExcluded ? WdaExcludeFromCapture : WdaNone);
-            }
         }
 
         if (!captured)
@@ -285,17 +375,27 @@ internal sealed class WidgetBackdropSampler
             return false;
         }
 
-        changed = Enrich(targetWidth, targetHeight, bufferSize);
         width = targetWidth;
         height = targetHeight;
+
+        if (raw)
+        {
+            // 原尺寸、未提色：饱和度与折射由 GPU 管线统一处理，避免二次提色。
+            _lastPixels = _stage;
+            changePermille = 0;
+            return true;
+        }
+
+        changePermille = Enrich(targetWidth, targetHeight, bufferSize);
+        _lastPixels = _pixels;
         return true;
     }
 
     /// <summary>
-    /// 对已经缩小到 ~240px 的画面做提色提亮，并与上一帧比对判断是否在动。
-    /// 只有几万个像素，成本可以忽略。
+    /// 对已经缩小到 ~240px 的画面做提色提亮，并与上一帧比对得出差异占比（千分比）。
+    /// 只有几万个像素，成本可以忽略。首帧没有可比对象，返回 0。
     /// </summary>
-    private bool Enrich(int width, int height, int size)
+    private int Enrich(int width, int height, int size)
     {
         if (_pixels.Length != size)
         {
@@ -310,10 +410,10 @@ internal sealed class WidgetBackdropSampler
             double blue = _stage[index];
             double green = _stage[index + 1];
             double red = _stage[index + 2];
-            var gray = (0.299 * red) + (0.587 * green) + (0.114 * blue);
-            var nextBlue = Clamp(blue, gray);
-            var nextGreen = Clamp(green, gray);
-            var nextRed = Clamp(red, gray);
+            var gray = GlassBackdropTone.Gray(blue, green, red);
+            var nextBlue = GlassBackdropTone.Apply(blue, gray);
+            var nextGreen = GlassBackdropTone.Apply(green, gray);
+            var nextRed = GlassBackdropTone.Apply(red, gray);
 
             if (_frameCount > 0)
             {
@@ -335,13 +435,9 @@ internal sealed class WidgetBackdropSampler
         }
 
         _frameCount++;
-        return compared > 0 && differing * 100 >= compared * ChangePercent;
-    }
 
-    private static byte Clamp(double value, double gray)
-    {
-        var boosted = gray + ((value - gray) * Saturation) + BrightnessLift;
-        return (byte)Math.Clamp((int)Math.Round(boosted), 0, 255);
+        // 千分比：调用方按幅度分档决定单帧升频还是要求连续两帧。
+        return compared == 0 ? 0 : differing * 1000 / compared;
     }
 
     [StructLayout(LayoutKind.Sequential)]

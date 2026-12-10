@@ -38,9 +38,11 @@
                             Click="OnCloseClick" />
                 </Grid>
 
-                <ScrollViewer Grid.Row="1"
+                <ScrollViewer x:Name="ContentScroll"
+                              Grid.Row="1"
                               VerticalScrollBarVisibility="Auto"
-                              HorizontalScrollBarVisibility="Disabled">
+                              HorizontalScrollBarVisibility="Disabled"
+                              ScrollChanged="OnContentScrollChanged">
                     <ContentControl x:Name="ContentHost" />
                 </ScrollViewer>
             </Grid>

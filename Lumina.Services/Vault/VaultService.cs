@@ -3,6 +3,7 @@ using System.Text;
 using Lumina.Domain.Enums;
 using Lumina.Domain.Models;
 using Lumina.Domain.Stores;
+using Lumina.Domain.Vault;
 using Lumina.Services.Contracts;
 
 namespace Lumina.Services.Vault;
@@ -11,6 +12,7 @@ namespace Lumina.Services.Vault;
 /// P3-07 保险库服务：首次设置主密码、校验解锁、手动/闲置/锁屏锁定、条目字段加解密。
 /// 密钥只保存在内存；<see cref="Lock"/> 会立即零化密钥并停止自动锁定计时。
 /// 主密码校验哈希在落库前附加本机保护（DPAPI），数据库被拷走也无法直接校验。
+/// 类别专属字段整体序列化为 JSON 后加密，键与值都不明文落库。
 /// </summary>
 public sealed class VaultService : IVaultService, IDisposable
 {
@@ -413,13 +415,16 @@ public sealed class VaultService : IVaultService, IDisposable
         {
             var password = ReEncryptField(entry.EncryptedPassword, oldKey, newKey);
             var note = ReEncryptField(entry.EncryptedNote, oldKey, newKey);
+            var fields = ReEncryptField(entry.EncryptedFields, oldKey, newKey);
             if (!ReferenceEquals(password, entry.EncryptedPassword)
-                || !ReferenceEquals(note, entry.EncryptedNote))
+                || !ReferenceEquals(note, entry.EncryptedNote)
+                || !ReferenceEquals(fields, entry.EncryptedFields))
             {
                 reencrypted.Add(entry with
                 {
                     EncryptedPassword = password,
                     EncryptedNote = note,
+                    EncryptedFields = fields,
                 });
             }
         }
@@ -676,6 +681,7 @@ public sealed class VaultService : IVaultService, IDisposable
                 Url = NormalizeOptional(entry.Url),
                 EncryptedPassword = EncryptField(entry.EncryptedPassword, key),
                 EncryptedNote = EncryptField(entry.EncryptedNote, key),
+                EncryptedFields = EncryptField(entry.EncryptedFields, key),
                 CreatedAt = now,
                 UpdatedAt = now,
                 UsedAt = null,
@@ -710,6 +716,9 @@ public sealed class VaultService : IVaultService, IDisposable
             var note = entry.EncryptedNote is null
                 ? existing.EncryptedNote
                 : EncryptField(entry.EncryptedNote, key);
+            var fields = entry.EncryptedFields is null
+                ? existing.EncryptedFields
+                : EncryptField(entry.EncryptedFields, key);
 
             var stored = existing with
             {
@@ -719,6 +728,7 @@ public sealed class VaultService : IVaultService, IDisposable
                 Url = NormalizeOptional(entry.Url),
                 EncryptedPassword = password,
                 EncryptedNote = note,
+                EncryptedFields = fields,
                 Favorite = entry.Favorite,
                 UpdatedAt = now,
             };
@@ -786,6 +796,74 @@ public sealed class VaultService : IVaultService, IDisposable
         return Task.FromResult(note);
     }
 
+    public Task<VaultFieldSnapshot> ReadFieldsForDisplayAsync(
+        long id,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        VaultFieldSnapshot snapshot;
+        lock (_gate)
+        {
+            var key = RequireKey();
+            var entry = _store.Find(id)
+                ?? throw new ArgumentException("条目不存在。", nameof(id));
+
+            var category = NormalizeCategory(entry.Category);
+            var fields = DecryptFields(entry.EncryptedFields, key);
+
+            var present = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var field in VaultCategorySchema.Fields(category))
+            {
+                if (field.IsCustom
+                    && fields.TryGetValue(field.Key, out var value)
+                    && value.Length > 0)
+                {
+                    present.Add(field.Key);
+                }
+            }
+
+            snapshot = new VaultFieldSnapshot
+            {
+                Values = FilterVisibleFields(category, fields),
+                PresentKeys = present,
+            };
+        }
+
+        return Task.FromResult(snapshot);
+    }
+
+    public Task<string> RevealFieldAsync(
+        long id,
+        string fieldKey,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(id);
+        ArgumentException.ThrowIfNullOrWhiteSpace(fieldKey);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        string value;
+        lock (_gate)
+        {
+            var key = RequireKey();
+            var entry = _store.Find(id)
+                ?? throw new ArgumentException("条目不存在。", nameof(id));
+
+            var category = NormalizeCategory(entry.Category);
+            var fields = DecryptFields(entry.EncryptedFields, key);
+            value = fields.TryGetValue(fieldKey, out var stored) ? stored : string.Empty;
+
+            // 与密码一致：只有查看敏感值才算「使用过此条目」。
+            if (value.Length > 0 && VaultCategorySchema.FindField(category, fieldKey)?.IsSensitive == true)
+            {
+                _store.MarkUsed(id, _now());
+            }
+        }
+
+        return Task.FromResult(value);
+    }
+
     public Task<VaultEntryDraft?> ReadDraftAsync(
         long id,
         CancellationToken cancellationToken = default)
@@ -808,6 +886,7 @@ public sealed class VaultService : IVaultService, IDisposable
                 Password = DecryptText(entry.EncryptedPassword, key),
                 Url = entry.Url,
                 Note = DecryptText(entry.EncryptedNote, key),
+                Fields = DecryptFields(entry.EncryptedFields, key),
                 Favorite = entry.Favorite,
             };
         }
@@ -824,6 +903,9 @@ public sealed class VaultService : IVaultService, IDisposable
         ArgumentOutOfRangeException.ThrowIfNegative(id);
         cancellationToken.ThrowIfCancellationRequested();
 
+        var category = NormalizeCategory(draft.Category);
+        ValidateDraft(category, draft);
+
         var title = NormalizeTitle(draft.Title);
         var now = _now();
         VaultEntry saved;
@@ -833,17 +915,19 @@ public sealed class VaultService : IVaultService, IDisposable
             var key = RequireKey();
             var password = EncryptText(draft.Password, key);
             var note = EncryptText(draft.Note, key);
+            var fields = EncryptFields(category, draft.Fields, key);
 
             if (id == 0)
             {
                 var entry = new VaultEntry
                 {
-                    Category = NormalizeCategory(draft.Category),
+                    Category = category,
                     Title = title,
                     Username = NormalizeOptional(draft.Username),
                     Url = NormalizeOptional(draft.Url),
                     EncryptedPassword = password,
                     EncryptedNote = note,
+                    EncryptedFields = fields,
                     Favorite = draft.Favorite,
                     CreatedAt = now,
                     UpdatedAt = now,
@@ -859,12 +943,13 @@ public sealed class VaultService : IVaultService, IDisposable
 
                 saved = existing with
                 {
-                    Category = NormalizeCategory(draft.Category),
+                    Category = category,
                     Title = title,
                     Username = NormalizeOptional(draft.Username),
                     Url = NormalizeOptional(draft.Url),
                     EncryptedPassword = password,
                     EncryptedNote = note,
+                    EncryptedFields = fields,
                     Favorite = draft.Favorite,
                     UpdatedAt = now,
                 };
@@ -1070,6 +1155,117 @@ public sealed class VaultService : IVaultService, IDisposable
         }
 
         return _crypto.Encrypt(plain, key);
+    }
+
+    /// <summary>保存前校验：只检查有值的字段，旧条目在新增字段上留空时仍可保存。</summary>
+    private static void ValidateDraft(VaultCategory category, VaultEntryDraft draft)
+    {
+        foreach (var field in VaultCategorySchema.Fields(category))
+        {
+            var error = VaultFieldValidator.Validate(field, ResolveDraftValue(field, draft));
+            if (error is not null)
+            {
+                throw new VaultValidationException(error);
+            }
+        }
+    }
+
+    private static string? ResolveDraftValue(VaultFieldDefinition field, VaultEntryDraft draft) =>
+        field.Slot switch
+        {
+            VaultFieldSlot.Username => draft.Username,
+            VaultFieldSlot.Password => draft.Password,
+            VaultFieldSlot.Url => draft.Url,
+            VaultFieldSlot.Note => draft.Note,
+            _ => draft.Fields.TryGetValue(field.Key, out var value) ? value : null,
+        };
+
+    /// <summary>
+    /// 只保留当前类别的专属字段：类别之外的键、空值都不会落库，
+    /// 避免切换类别后残留上一个类别的敏感数据。
+    /// </summary>
+    private byte[]? EncryptFields(
+        VaultCategory category,
+        IReadOnlyDictionary<string, string>? fields,
+        byte[] key)
+    {
+        if (fields is null || fields.Count == 0)
+        {
+            return null;
+        }
+
+        var payload = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var field in VaultCategorySchema.Fields(category))
+        {
+            if (!field.IsCustom
+                || !fields.TryGetValue(field.Key, out var value)
+                || string.IsNullOrEmpty(value))
+            {
+                continue;
+            }
+
+            var normalized = field.IsSensitive ? value : value.Trim();
+            if (normalized.Length == 0)
+            {
+                continue;
+            }
+
+            payload[field.Key] = normalized;
+        }
+
+        if (payload.Count == 0)
+        {
+            return null;
+        }
+
+        var plain = VaultFieldCodec.Encode(payload);
+        try
+        {
+            return _crypto.Encrypt(plain, key);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plain);
+        }
+    }
+
+    private IReadOnlyDictionary<string, string> DecryptFields(byte[]? blob, byte[] key)
+    {
+        if (blob is not { Length: > 0 })
+        {
+            return new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+
+        var plain = _crypto.Decrypt(blob, key);
+        try
+        {
+            return VaultFieldCodec.Decode(plain);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plain);
+        }
+    }
+
+    private static IReadOnlyDictionary<string, string> FilterVisibleFields(
+        VaultCategory category,
+        IReadOnlyDictionary<string, string> fields)
+    {
+        var visible = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var field in VaultCategorySchema.Fields(category))
+        {
+            if (!field.IsCustom || field.IsSensitive)
+            {
+                continue;
+            }
+
+            if (fields.TryGetValue(field.Key, out var value) && value.Length > 0)
+            {
+                visible[field.Key] = value;
+            }
+        }
+
+        return visible;
     }
 
     private static string NormalizeTitle(string? title)

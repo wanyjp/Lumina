@@ -10,7 +10,7 @@
     <WindowsSdkPackageVersion Condition="'$(TargetPlatformIdentifier)' == 'windows'">10.0.26100.87</WindowsSdkPackageVersion>
     <Company>Lumina</Company>
     <Product>拾光 Lumina</Product>
-    <VersionPrefix>1.0.0</VersionPrefix>
+    <VersionPrefix>1.1.0</VersionPrefix>
     <NeutralLanguage>zh-Hans</NeutralLanguage>
   </PropertyGroup>
 </Project>

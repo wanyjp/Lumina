@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using Lumina.Domain.Enums;
 using Lumina.Services.Configuration;
 
@@ -30,5 +31,14 @@ internal static class WidgetSkinVisuals
 
         // 用户明确要求去掉小组件外围阴影：只保留表面与描边，避免在桌面上形成“浮起”的暗圈。
         card.Effect = null;
+
+        // 玻璃层每帧都在换位图，若卡片内容也跟着重排重画，WPF 就要把表面刷子、每个文本的
+        // 投影效果整棵树重新光栅化一遍（实测占开销一半以上）。缓存成位图后，每帧只剩下
+        // "贴一张缓存图 + 贴一张背景图"；文字每秒刷新一次才会失效重画。
+        card.CacheMode = new BitmapCache
+        {
+            RenderAtScale = VisualTreeHelper.GetDpi(card).DpiScaleX,
+            EnableClearType = false,
+        };
     }
 }

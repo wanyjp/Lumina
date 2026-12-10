@@ -232,6 +232,44 @@ public static class SettingsSectionFactory
             "逐帧捕获（实验）",
             "用系统级捕获实时更新玻璃背景，更跟手、静止时不耗 CPU；开启后录屏里看不到组件。",
             toggle));
+
+        // 「录屏友好」三档：逐帧捕获必须让组件退出捕获，这个副作用消不掉，只能交给用户按场景取舍。
+        var modes = new[]
+        {
+            (Label: "智能（默认）", Value: GlassRecordingMode.Smart),
+            (Label: "质感优先", Value: GlassRecordingMode.Quality),
+            (Label: "兼容优先", Value: GlassRecordingMode.Compatible),
+        };
+        var currentMode = GlassCapturePolicy.Parse(context.Settings.Get(
+            PreferenceKeys.WidgetGlassRecording,
+            PreferenceDefaults.WidgetGlassRecording));
+        var modeBox = new ComboBox
+        {
+            Style = Style("Theme.ComboBox"),
+            Width = 132,
+            ItemsSource = modes.Select(mode => mode.Label).ToArray(),
+            SelectedIndex = Math.Max(0, Array.FindIndex(modes, mode => mode.Value == currentMode)),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        AutomationProperties.SetName(modeBox, "录屏友好档位");
+        modeBox.SelectionChanged += (_, _) =>
+        {
+            if (modeBox.SelectedIndex < 0 || modeBox.SelectedIndex >= modes.Length)
+            {
+                return;
+            }
+
+            context.Settings.Set(
+                PreferenceKeys.WidgetGlassRecording,
+                GlassCapturePolicy.ToKey(modes[modeBox.SelectedIndex].Value),
+                module: "widget");
+        };
+        stack.Children.Add(Row(
+            "录屏时",
+            "智能：远程桌面/协助时自动回退到采样，组件仍然可见；质感优先：任何捕获里都看不到组件；"
+            + "兼容优先：始终走采样，录屏可见但帧率与质感降一档。",
+            modeBox));
+
         stack.Children.Add(fallback);
         stack.Children.Add(status);
         stack.Loaded += (_, _) => Subscribe();
@@ -790,7 +828,7 @@ public static class SettingsSectionFactory
 
         return Card(
             "隐私排除",
-            "命中规则时丢弃本次复制；内置 1Password / KeePassXC / Bitwarden / LastPass / Dashlane 进程，"
+            "命中规则时丢弃本次复制；内置常见密码管理器进程，"
             + "以及拾光自身的保险库窗口（密码生成器 / 条目编辑）始终不采集。",
             stack);
     }

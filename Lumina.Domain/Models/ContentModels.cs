@@ -97,6 +97,9 @@ public sealed record VaultEntry
 
     public byte[]? EncryptedNote { get; init; }
 
+    /// <summary>类别专属字段的密文（UTF-8 JSON，键为 <c>VaultFieldDefinition.Key</c>）。</summary>
+    public byte[]? EncryptedFields { get; init; }
+
     public bool Favorite { get; init; }
 
     public DateTimeOffset? CreatedAt { get; init; }

@@ -13,6 +13,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Testing.Platform" />
     <PackageReference Include="xunit.v3" />
+    <!-- 玻璃着色器的编译守卫：静态检查 HLSL 语法，避免把编译错误留到运行时才暴露。 -->
+    <PackageReference Include="Vortice.D3DCompiler" />
   </ItemGroup>
 
   <ItemGroup>

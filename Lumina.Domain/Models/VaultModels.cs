@@ -40,6 +40,7 @@ public sealed record VaultMetadata
 
 /// <summary>
 /// 便签/条目编辑用的明文草稿：仅存在于内存与编辑窗，服务负责在保存时加密。
+/// 核心字段按类别 schema 映射到条目列，<see cref="Fields"/> 保存类别专属字段。
 /// </summary>
 public sealed record VaultEntryDraft
 {
@@ -55,5 +56,24 @@ public sealed record VaultEntryDraft
 
     public string? Note { get; init; }
 
+    /// <summary>类别专属字段的明文值，键为 <c>VaultFieldDefinition.Key</c>。</summary>
+    public IReadOnlyDictionary<string, string> Fields { get; init; } =
+        new Dictionary<string, string>();
+
     public bool Favorite { get; init; }
+}
+
+/// <summary>
+/// 详情展示用的类别字段快照：<see cref="Values"/> 只含非敏感值，
+/// <see cref="PresentKeys"/> 标明哪些专属字段已填写（含敏感字段，但不暴露其内容）。
+/// </summary>
+public sealed record VaultFieldSnapshot
+{
+    public static VaultFieldSnapshot Empty { get; } = new();
+
+    public IReadOnlyDictionary<string, string> Values { get; init; } =
+        new Dictionary<string, string>();
+
+    public IReadOnlySet<string> PresentKeys { get; init; } =
+        new HashSet<string>(StringComparer.Ordinal);
 }

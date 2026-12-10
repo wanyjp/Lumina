@@ -10,6 +10,13 @@
     <!-- P3-04 实时捕获（实验）：WGC 帧的 GPU 裁剪与回读。
          逐帧捕获需要 Windows.Graphics.Capture 投影，故与 App/SystemAdapters 对齐 19041。 -->
     <PackageReference Include="Vortice.Direct3D11" />
+    <!-- P3-04 P1：运行时编译 Glass.hlsl（d3dcompiler_47 自 Win10 起随系统分发）。 -->
+    <PackageReference Include="Vortice.D3DCompiler" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 玻璃材质着色器随程序集打入，避免运行时依赖外部文件路径。 -->
+    <EmbeddedResource Include="Glass/Shaders/Glass.hlsl" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -17,6 +24,8 @@
     <Nullable>enable</Nullable>
     <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- 着色器编译需要把托管字符串以指针形式交给 D3DCompile，仅此一处使用。 -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
 </Project>

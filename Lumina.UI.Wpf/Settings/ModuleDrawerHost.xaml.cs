@@ -129,6 +129,16 @@ public partial class ModuleDrawerHost : UserControl
             return;
         }
 
+        // 抽屉里的显示/皮肤开关本身就由用户刚刚操作过，控件已反映新状态。
+        // 这里若再去抖重建内容，ComboBox 的 Popup 会在旧控件销毁、新控件尚未布局时
+        // 短暂落到屏幕左上角。widget.*.state/visible 的变更一律不触发重建。
+        if (change.Key.StartsWith("widget.", StringComparison.Ordinal)
+            && (change.Key.EndsWith(".state.v1", StringComparison.Ordinal)
+                || change.Key.EndsWith(".visible.v1", StringComparison.Ordinal)))
+        {
+            return;
+        }
+
         _refreshTimer.Stop();
         _refreshTimer.Start();
     }
@@ -150,6 +160,17 @@ public partial class ModuleDrawerHost : UserControl
     }
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => Close();
+
+    private void OnContentScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        // 实测 WPF 不会让独立 Popup 跟随像素滚动：页面移动后下拉仍停在旧屏幕坐标。
+        // 用户滚动视口时直接收起；但点击下拉框时 ScrollViewer 常会做几像素的
+        // "滚动到可见区域"微调，这种小偏移不应把刚打开的下拉又关掉。
+        if (Math.Abs(e.VerticalChange) >= 32 || Math.Abs(e.HorizontalChange) >= 32)
+        {
+            SettingsDropdownBehavior.CloseOpenDropdowns(ContentScroll);
+        }
+    }
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {

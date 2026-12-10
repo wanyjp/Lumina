@@ -1,4 +1,8 @@
+using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
+using Lumina.Services.Theming;
+using Lumina.Services.Widgets;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
@@ -26,8 +30,6 @@ internal sealed class WgcGlassFrameSource : IDisposable
     private const uint WdaNone = 0x0;
     private const uint WdaExcludeFromCapture = 0x11;
     private const int MonitorDefaultToNearest = 0x00000002;
-    private const double Saturation = 1.18;
-    private const int BrightnessLift = 4;
 
     /// <summary>玻璃层只按 30fps 消费帧；更高刷新率的显示器直接丢帧。</summary>
     private const int FrameIntervalMs = 33;
@@ -44,6 +46,11 @@ internal sealed class WgcGlassFrameSource : IDisposable
 
     private IntPtr _excludeWindow;
     private CaptureBounds _region;
+    private CaptureBounds _card;
+    private GlassMaterial _material = GlassMaterialTokens.Acrylic;
+    private GlassShaderPipeline? _pipeline;
+    private double _cornerRadius = 12;
+    private bool _bakeOnly;
     private int _targetWidth = 240;
     private int _stagingWidth;
     private int _stagingHeight;
@@ -78,8 +85,29 @@ internal sealed class WgcGlassFrameSource : IDisposable
     /// <summary>最近一次启动失败的原因（用于在设置里说明回退原因）；成功时为 null。</summary>
     public string? FailureReason { get; private set; }
 
-    /// <summary>启动或重启会话：<paramref name="region"/> 为屏幕像素坐标。</summary>
-    public bool Start(IntPtr excludeWindow, CaptureBounds region, int targetWidth)
+    /// <summary>
+    /// 当前会话输出是否由 GPU 烘焙（自带模糊与折射）。
+    /// 必须同时检查 <c>_running</c>：调用方在"不透明/透明"皮肤下会 <see cref="Stop"/>，
+    /// 但保留管线对象以便下次快速恢复；若仍因为存在管线就报告已烘焙，
+    /// <c>RefreshGlassBackdrop</c> 会一直进入烘焙分支却不上传任何帧，
+    /// 表现为切回亚克力/液态玻璃后只剩清晰的桌面背景。
+    /// 为 true 时界面层不要再叠 <c>BlurEffect</c>，否则等于模糊两次。
+    /// </summary>
+    public bool IsBaked => _running && _pipeline is not null;
+
+    /// <summary>
+    /// 建立 WGC 捕获会话。<b>当前不得启用</b>：分层窗口（AllowsTransparency）在 WGC 抓整屏时
+    /// 无法被排除，卡片区域会被拍成纯黑（实测 mean 3.9 / σ1.9），设置里"逐帧捕获"开关
+    /// 现已改走 <see cref="ConfigureBake"/> + GDI 抓屏的烘焙链路。保留该方法仅为将来
+    /// 更换窗口结构（非分层）后重启此路线；重新调用前务必先验证不再出现黑块。
+    /// </summary>
+    public bool Start(
+        IntPtr excludeWindow,
+        CaptureBounds region,
+        CaptureBounds card,
+        int targetWidth,
+        GlassMaterial material,
+        double cornerRadiusPixels)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -132,6 +160,20 @@ internal sealed class WgcGlassFrameSource : IDisposable
                 return false;
             }
 
+            // 着色器起不来（编译失败 / 驱动不支持 ps_4_0 / 缺少 d3dcompiler）不算捕获失败：
+            // 记录原因后继续，帧仍会走 CPU 降采样路径，功能不降级。
+            if (_pipeline is null)
+            {
+                if (GlassShaderPipeline.TryCreate(_device!, _context!, out var pipeline, out var shaderFailure))
+                {
+                    _pipeline = pipeline;
+                }
+                else
+                {
+                    FailureReason = $"着色器初始化失败（已改用 CPU 采样）：{shaderFailure}";
+                }
+            }
+
             var pool = Direct3D11CaptureFramePool.CreateFreeThreaded(
                 _winrtDevice!,
                 DirectXPixelFormat.B8G8R8A8UIntNormalized,
@@ -144,6 +186,9 @@ internal sealed class WgcGlassFrameSource : IDisposable
             {
                 _excludeWindow = excludeWindow;
                 _region = region;
+                _card = card;
+                _material = material;
+                _cornerRadius = Math.Max(0, cornerRadiusPixels);
                 _targetWidth = Math.Max(48, targetWidth);
                 _monitor = info;
                 _item = item;
@@ -155,10 +200,14 @@ internal sealed class WgcGlassFrameSource : IDisposable
             }
 
             pool.FrameArrived += OnFrameArrived;
-            session.StartCapture();
 
-            // 会话运行期间保持排除自身，避免捕获到组件自己。
-            SetWindowDisplayAffinity(excludeWindow, WdaExcludeFromCapture);
+            // 必须在 StartCapture 之前设置：会话一旦开始，DWM 已经确定了该窗口的捕获可见性，
+            // 之后再改亲和性对已存在的会话无效——组件就会被拍进自己的背景里（表现为卡片区域纯黑）。
+            var excluded = SetWindowDisplayAffinity(excludeWindow, WdaExcludeFromCapture);
+            var actual = GetWindowDisplayAffinity(excludeWindow);
+            GlassDiagnostics.Report($"WDA set={excluded} readback=0x{actual:X}");
+
+            session.StartCapture();
             return true;
         }
         catch (Exception)
@@ -172,13 +221,21 @@ internal sealed class WgcGlassFrameSource : IDisposable
     /// <summary>
     /// 更新裁剪区域（组件移动后调用）。跨显示器或会话已失效时返回 false，由调用方重建。
     /// </summary>
-    public bool TryUpdateRegion(IntPtr hwnd, CaptureBounds region)
+    public bool TryUpdateRegion(IntPtr hwnd, CaptureBounds region, CaptureBounds card)
     {
         lock (_sync)
         {
             if (!_running || hwnd == IntPtr.Zero || hwnd != _excludeWindow)
             {
                 return false;
+            }
+
+            // 只烘焙模式没有捕获会话，裁剪区域是屏幕绝对坐标，不需要按显示器校验。
+            if (_bakeOnly)
+            {
+                _region = region;
+                _card = card;
+                return true;
             }
 
             var monitorHandle = MonitorFromPoint(
@@ -208,8 +265,209 @@ internal sealed class WgcGlassFrameSource : IDisposable
             }
 
             _region = region;
+            _card = card;
             return true;
         }
+    }
+
+    /// <summary>
+    /// 用 CPU 抓屏结果烘焙一帧。拖动期间 WGC 不推帧（组件自身被排除，移动不改变捕获内容），
+    /// 但仍需要跟着位置更新；走同一条 GPU 管线，才能与静止时的观感一致——
+    /// 否则拖动时是"清晰未模糊的 2× 放大图"，静止时是"烘焙过的模糊"，边拖边闪。
+    /// </summary>
+    public bool TryBakeFromBytes(
+        byte[] sourcePixels,
+        int width,
+        int height,
+        out byte[] pixels,
+        out int bakedWidth,
+        out int bakedHeight)
+    {
+        pixels = Array.Empty<byte>();
+        bakedWidth = 0;
+        bakedHeight = 0;
+
+        CaptureBounds region;
+        CaptureBounds card;
+        GlassMaterial material;
+        int targetWidth;
+        double cornerRadius;
+        GlassShaderPipeline? pipeline;
+        lock (_sync)
+        {
+            if (!_running)
+            {
+                return false;
+            }
+
+            region = _region;
+            card = _card;
+            material = _material;
+            targetWidth = _targetWidth;
+            cornerRadius = _cornerRadius;
+            pipeline = _pipeline;
+        }
+
+        if (pipeline is null || width < 8 || height < 8)
+        {
+            return false;
+        }
+
+        var outputWidth = Math.Max(48, targetWidth);
+        var outputHeight = Math.Max(8, (int)Math.Round(height * (outputWidth / (double)width)));
+        var scale = outputWidth / (double)width;
+
+        var request = new GlassRenderRequest(
+            0,
+            0,
+            width,
+            height,
+            outputWidth,
+            outputHeight,
+            (float)((card.Left - region.Left) * scale),
+            (float)((card.Top - region.Top) * scale),
+            (float)(card.Width * scale),
+            (float)(card.Height * scale),
+            (float)(cornerRadius * scale),
+            (float)(material.RefractBand * scale),
+            (float)(material.RefractStrength * scale),
+            (float)material.Chroma,
+            (float)GlassBackdropTone.Saturation,
+            (float)(material.BlurSigma * scale),
+            (float)material.EdgeGlow,
+            (float)(material.EdgeGlowWidth * scale),
+            (float)material.EdgeShade,
+            (float)material.FrostLift,
+            (float)material.FrostGain);
+
+        var bakeStarted = Stopwatch.GetTimestamp();
+        var rendered = pipeline.RenderFromBytes(
+            sourcePixels,
+            width,
+            height,
+            request,
+            out pixels,
+            out bakedWidth,
+            out bakedHeight);
+        GlassFrameStatistics.Record("gdi", Stopwatch.GetElapsedTime(bakeStarted).TotalMilliseconds);
+        GlassDiagnostics.Report($"gdi bake ok={rendered} srcMean={MeanLuma(sourcePixels, width, height):F1} outMean={(rendered ? MeanLuma(pixels, bakedWidth, bakedHeight) : 0):F1} src={width}x{height} dst={bakedWidth}x{bakedHeight}");
+        if (rendered)
+        {
+            DumpBackdrop(pixels, bakedWidth, bakedHeight);
+        }
+
+        return rendered;
+    }
+
+    private int _dumpFrame;
+
+    /// <summary>调试用：LUMINA_DUMP_BACKDROP=1 时把烘焙结果每 30 帧存一张 PNG 到临时目录。</summary>
+    private void DumpBackdrop(byte[] pixels, int width, int height)
+    {
+        if (Environment.GetEnvironmentVariable("LUMINA_DUMP_BACKDROP") != "1")
+        {
+            return;
+        }
+
+        _dumpFrame++;
+        if (_dumpFrame % 30 != 1)
+        {
+            return;
+        }
+
+        try
+        {
+            // 写成 PPM（P6）：无需图像库就能解析，方便离线统计各区域的亮度。
+            var path = Path.Combine(Path.GetTempPath(), "lumina-backdrop.ppm");
+            var rgb = new byte[width * height * 3];
+            for (var i = 0; i < width * height; i++)
+            {
+                rgb[(i * 3) + 0] = pixels[(i * 4) + 2];
+                rgb[(i * 3) + 1] = pixels[(i * 4) + 1];
+                rgb[(i * 3) + 2] = pixels[(i * 4) + 0];
+            }
+
+            using var stream = File.Create(path);
+            var header = System.Text.Encoding.ASCII.GetBytes($"P6\n{width} {height}\n255\n");
+            stream.Write(header);
+            stream.Write(rgb);
+        }
+        catch (Exception)
+        {
+            // 诊断用途：失败就算了，不能影响捕获。
+        }
+    }
+
+    private static double MeanLuma(byte[] pixels, int width, int height)
+    {
+        var length = width * height * 4;
+        var stride = Math.Max(4, length / 2048 / 4 * 4);
+        var sum = 0.0;
+        var count = 0;
+        for (var i = 0; i + 2 < length; i += stride)
+        {
+            sum += (0.114 * pixels[i]) + (0.587 * pixels[i + 1]) + (0.299 * pixels[i + 2]);
+            count++;
+        }
+
+        return count == 0 ? 0 : sum / count;
+    }
+
+    /// <summary>
+    /// 只配置烘焙参数，不建立 WGC 会话。
+    ///
+    /// 为什么不用 WGC 抓屏：实测本机（Windows 11 26100）上，WGC 抓整屏时
+    /// <c>WDA_EXCLUDEFROMCAPTURE</c> 对本进程的分层窗口不生效——组件会被拍进自己的背景，
+    /// 卡片区域呈现为纯黑；而 GDI 的 <c>StretchBlt</c> 能正确"透视"过去。
+    /// 因此抓屏改由 GDI 负责（原尺寸），模糊与折射仍走同一条 GPU 管线。
+    /// </summary>
+    public bool ConfigureBake(
+        IntPtr hwnd,
+        CaptureBounds region,
+        CaptureBounds card,
+        int targetWidth,
+        GlassMaterial material,
+        double cornerRadiusPixels)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (hwnd == IntPtr.Zero || region.Width < 8 || region.Height < 8)
+        {
+            return false;
+        }
+
+        if (!EnsureDevice())
+        {
+            FailureReason = "创建 D3D11 设备失败";
+            return false;
+        }
+
+        if (_pipeline is null)
+        {
+            if (GlassShaderPipeline.TryCreate(_device!, _context!, out var pipeline, out var shaderFailure))
+            {
+                _pipeline = pipeline;
+            }
+            else
+            {
+                FailureReason = $"着色器初始化失败（已改用 CPU 采样）：{shaderFailure}";
+                return false;
+            }
+        }
+
+        lock (_sync)
+        {
+            _excludeWindow = hwnd;
+            _region = region;
+            _card = card;
+            _material = material;
+            _cornerRadius = Math.Max(0, cornerRadiusPixels);
+            _targetWidth = Math.Max(48, targetWidth);
+            _bakeOnly = true;
+            _running = true;
+        }
+
+        return true;
     }
 
     public void Stop()
@@ -271,7 +529,10 @@ internal sealed class WgcGlassFrameSource : IDisposable
         }
 
         _disposed = true;
+        _bakeOnly = false;
         Stop();
+        _pipeline?.Dispose();
+        _pipeline = null;
         DisposeIfPossible(_winrtDevice);
         _winrtDevice = null;
         _staging?.Dispose();
@@ -367,8 +628,12 @@ internal sealed class WgcGlassFrameSource : IDisposable
         height = 0;
 
         CaptureBounds region;
+        CaptureBounds card;
+        GlassMaterial material;
         MONITORINFO monitor;
         int targetWidth;
+        double cornerRadius;
+        GlassShaderPipeline? pipeline;
         lock (_sync)
         {
             if (!_running || _device is null || _context is null)
@@ -377,8 +642,12 @@ internal sealed class WgcGlassFrameSource : IDisposable
             }
 
             region = _region;
+            card = _card;
+            material = _material;
             monitor = _monitor;
             targetWidth = _targetWidth;
+            cornerRadius = _cornerRadius;
+            pipeline = _pipeline;
         }
 
         if (frame.Surface is null)
@@ -415,6 +684,66 @@ internal sealed class WgcGlassFrameSource : IDisposable
 
         var cropWidth = right - left;
         var cropHeight = bottom - top;
+        GlassDiagnostics.Report(
+            $"wgc crop=({left},{top},{cropWidth},{cropHeight}) card=({card.Left},{card.Top},{card.Width},{card.Height}) "
+            + $"region=({region.Left},{region.Top},{region.Width},{region.Height}) frame=({description.Width}x{description.Height}) target={targetWidth}");
+
+        // GPU 烘焙优先：一次回读拿到已模糊、带折射的成品，CPU 侧不再逐像素处理。
+        if (pipeline is not null)
+        {
+            var outputWidth = Math.Max(48, targetWidth);
+            var outputHeight = Math.Max(8, (int)Math.Round(cropHeight * (outputWidth / (double)cropWidth)));
+            var scale = outputWidth / (double)cropWidth;
+
+            var request = new GlassRenderRequest(
+                left,
+                top,
+                cropWidth,
+                cropHeight,
+                outputWidth,
+                outputHeight,
+                (float)((card.Left - region.Left) * scale),
+                (float)((card.Top - region.Top) * scale),
+                (float)(card.Width * scale),
+                (float)(card.Height * scale),
+                (float)(cornerRadius * scale),
+                (float)(material.RefractBand * scale),
+                (float)(material.RefractStrength * scale),
+                (float)material.Chroma,
+                (float)GlassBackdropTone.Saturation,
+                (float)(material.BlurSigma * scale),
+            (float)material.EdgeGlow,
+            (float)(material.EdgeGlowWidth * scale),
+            (float)material.EdgeShade,
+            (float)material.FrostLift,
+            (float)material.FrostGain);
+
+            var bakeStarted = Stopwatch.GetTimestamp();
+            var rendered = pipeline.Render(texture, request, material, out var baked, out var bakedWidth, out var bakedHeight);
+            GlassFrameStatistics.Record("wgc", Stopwatch.GetElapsedTime(bakeStarted).TotalMilliseconds);
+
+            if (rendered)
+            {
+                GlassDiagnostics.Report(
+                    $"baked mean={MeanLuma(baked, bakedWidth, bakedHeight):F1} first={baked[0]},{baked[1]},{baked[2]}");
+                DumpBackdrop(baked, bakedWidth, bakedHeight);
+
+                pixels = baked;
+                width = bakedWidth;
+                height = bakedHeight;
+                return true;
+            }
+
+            // 设备丢失或参数越界：丢掉这条管线，本帧与后续帧都回到 CPU 路径。
+            FailureReason = $"GPU 烘焙失败（已改用 CPU 采样）：{pipeline.FailureReason}";
+            lock (_sync)
+            {
+                _pipeline = null;
+            }
+
+            pipeline.Dispose();
+        }
+
         EnsureStaging(cropWidth, cropHeight);
         if (_staging is null || _context is null)
         {
@@ -546,23 +875,17 @@ internal sealed class WgcGlassFrameSource : IDisposable
                 var averageRed = red / (double)count;
                 var averageGreen = green / (double)count;
                 var averageBlue = blue / (double)count;
-                var gray = (0.299 * averageRed) + (0.587 * averageGreen) + (0.114 * averageBlue);
+                var gray = GlassBackdropTone.Gray(averageBlue, averageGreen, averageRed);
                 var target = ((y * outWidth) + x) * 4;
-                _pixels[target] = Clamp(averageBlue, gray);
-                _pixels[target + 1] = Clamp(averageGreen, gray);
-                _pixels[target + 2] = Clamp(averageRed, gray);
+                _pixels[target] = GlassBackdropTone.Apply(averageBlue, gray);
+                _pixels[target + 1] = GlassBackdropTone.Apply(averageGreen, gray);
+                _pixels[target + 2] = GlassBackdropTone.Apply(averageRed, gray);
                 _pixels[target + 3] = 0xFF;
             }
         }
 
         smallWidth = outWidth;
         smallHeight = outHeight;
-    }
-
-    private static byte Clamp(double value, double gray)
-    {
-        var boosted = gray + ((value - gray) * Saturation) + BrightnessLift;
-        return (byte)Math.Clamp((int)Math.Round(boosted), 0, 255);
     }
 
     /// <summary>
@@ -756,6 +1079,9 @@ internal sealed class WgcGlassFrameSource : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowDisplayAffinity(IntPtr hwnd);
 
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromPoint(NativePoint point, int flags);
